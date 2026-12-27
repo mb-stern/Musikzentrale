@@ -58,10 +58,11 @@
   li small { display: block; }
   .playing { display: flex; align-items: center; gap: .65rem; }
   .room { margin-bottom: .45rem; padding: .5rem; border: 1px solid var(--tile-border); border-radius: .4rem; }
-  .playing img { width: 3rem; height: 3rem; object-fit: cover; border-radius: .25rem; }
-  .playing img.station-logo { width: 4.5rem; max-width: 20vw; object-fit: contain; }
-  .cover-slot { display: grid; place-items: center; flex: none; width: 3rem; height: 3rem; }
-  .cover-slot.station { width: 4.5rem; max-width: 20vw; }
+  .playing { --now-size: clamp(56px, min(19vw, 10vh), 80px); }
+  .playing img, .cover-slot { width: var(--now-size); height: var(--now-size); }
+  .playing img { object-fit: cover; border-radius: .3rem; }
+  .playing img.station-logo { object-fit: contain; }
+  .cover-slot { display: grid; place-items: center; flex: none; margin-bottom: .25rem; }
   .cover-button { flex: none; padding: 0; border: 0; background: none; }
   .cover-button img { display: block; }
   #playbackDetail, #playbackDetailRoom { display: flex; flex: 1; flex-direction: column; margin: 0; }
@@ -109,7 +110,7 @@
   .result-main { display: flex; align-items: center; gap: .55rem; min-width: 0; }
   .result-main > div { min-width: 0; }
   .result-cover { width: 2.6rem; height: 2.6rem; flex: none; object-fit: contain; border-radius: .3rem; }
-  .cover-rail { display: grid; grid-auto-flow: column; grid-auto-columns: var(--cover-size, clamp(88px, min(24vw, 16vh), 128px));
+  .cover-rail { display: grid; grid-auto-flow: column; grid-auto-columns: var(--cover-size, clamp(88px, min(22vw, 14vh), 104px));
     gap: .55rem; overflow-x: auto; padding: .2rem .15rem .45rem; margin: 0;
     list-style: none; scroll-snap-type: x proximity; }
   .recent-card { position: relative; min-width: 0; scroll-snap-align: start; }
@@ -205,7 +206,7 @@
     #music button:not(.cover-action, .recent-open), #query, #kind { padding-block: .22rem; }
     .recent-title { margin-top: .1rem; }
   }
-  @media (max-height: 735px) {
+  @media (max-height: 735px), (pointer: coarse) and (max-height: 800px) {
     @container (min-width: 284px) {
       #recentPanel:not([hidden]):has(~ #favoritesPanel:not([hidden])):has(~ #resultsPanel[hidden]),
       #recentPanel:not([hidden]) ~ #resultsPanel[hidden] ~ #favoritesPanel {
@@ -1270,8 +1271,12 @@ function fitRails() {
         const top = node => node.getBoundingClientRect().top + window.scrollY;
         const rows = new Set(visible.map(r => Math.round(top(r.list.parentElement)))).size;
         const room = innerHeight - Math.min(...visible.map(r => top(r.list.parentElement))) - 22;
-        const size = Math.floor(Math.max(88, Math.min(128, room / rows - 82,
-            ...visible.map(r => r.list.clientWidth / (r.list.clientWidth < 260 ? 2 : 3) - 6))));
+        const size = Math.floor(Math.max(88, Math.min(104, room / rows - 82,
+            ...visible.map(({list}) => {
+                const cols = list.clientWidth >= 384 ? 4 : list.clientWidth >= 286 ? 3 : 2;
+                const gap = parseFloat(getComputedStyle(list).columnGap);
+                return (list.clientWidth - 4 - (cols - 1) * gap) / cols;
+            }))));
         el('musicSearch').style.setProperty('--cover-size', size + 'px');
         rails.forEach(r => r.update());
     });
