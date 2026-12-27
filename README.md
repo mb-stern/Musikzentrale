@@ -9,7 +9,7 @@ Mit der Musikzentrale für IP-Symcon spielst du **lokale Musik aus Lyrion Music 
 | Sonos | Netzwerklautsprecher und Soundbars, einzeln oder als Sonos-Gruppe |
 | LMS | Squeezebox, SoftSqueeze und andere mit LMS verbundene Player, auch in LMS-Gruppen |
 | Bose SoundTouch | Einzelne SoundTouch-Geräte wie die SoundTouch 300 mit erreichbarer HTTP-Audioquelle |
-| AirPlay | Kompatible Audioempfänger wie Sonos One und Apple TV mit Kopplung, jeweils ein Empfänger |
+| AirPlay | Kompatible Audioempfänger wie Sonos One, jeweils ein Empfänger |
 
 ## Installation
 
@@ -22,7 +22,7 @@ Vor dem Wechsel ein Symcon-Backup erstellen und die Instanz-IDs notieren. Zuerst
 ## Einrichten
 
 1. Im Objektbaum einmal die Instanz **Musikzentrale** anlegen.
-2. **Im lokalen Netz suchen** wählen. Erreichbare Plex- und LMS-Server ohne zusätzliche Zugangsdaten sowie erkannte Sonos-, LMS- und Bose-SoundTouch-Player werden automatisch aktiviert. In den Listen **Musikserver** und **Player** übernimmst du Änderungen an **Aktiv** mit der Symcon-Bestätigung. Die offene Kachel wird direkt aktualisiert.
+2. **Musikserver suchen** unter **Musikserver** wählen. Danach unter **Wiedergabegeräte** auf **Wiedergabegeräte suchen** klicken. Erreichbare Plex- und LMS-Server ohne zusätzliche Zugangsdaten sowie erkannte Sonos-, LMS- und Bose-SoundTouch-Player werden automatisch aktiviert. In den Listen **Musikserver** und **Wiedergabegeräte** übernimmst du Änderungen an **Aktiv** mit der Symcon-Bestätigung. Die offene Kachel wird direkt aktualisiert.
 3. Mit dem Stift in der Zeile den jeweiligen Server oder Player bearbeiten. Beim Speichern eines Servers wird die Verbindung geprüft. Gespeicherte Serverzugänge lassen sich in ihrer Zeile löschen. Über **+** einen Server oder einen Sonos- oder Bose-Player von Hand hinzufügen. Radio Browser ist bereits als Quelle verfügbar.
 4. In der Visualisierung die **Musikzentrale** öffnen und gewünschte Quellen und Ausgaben wählen. Bei Symcon-Kacheln, die du früher manuell platziert hast, kannst du die neue Instanz als Kachel auswählen.
 
@@ -38,15 +38,13 @@ Die Musikzentrale sucht und steuert direkt vom Symcon-Server aus. Für diese Fun
 
 ## AirPlay
 
-**Im lokalen Netz suchen** erkennt AirPlay-Audioempfänger per Bonjour. Gefundene Geräte werden in der Playerliste aktiviert und erscheinen in der Musikkachel unter **Ausgabe → AirPlay**. Bereits gespeicherte Namen und Freigaben werden beim erneuten Suchen übernommen. Die Audio-URLs kommen aus den bereits eingerichteten Musikquellen.
+**Wiedergabegeräte suchen** erkennt AirPlay-Audioempfänger per Bonjour. Gefundene Geräte werden in der Geräteliste aktiviert und erscheinen in der Musikkachel unter **Ausgabe → AirPlay**. Bereits gespeicherte Namen und Freigaben werden beim erneuten Suchen übernommen. Die Audio-URLs kommen aus den bereits eingerichteten Musikquellen.
 
 Die Musikzentrale liefert AirPlay für Windows x64 sowie Linux x64 und ARM64 (glibc ab 2.28) in `libs/airplay` mit. Beim ersten Gebrauch entpackt Symcon das passende Paket ins eigene Datenverzeichnis. Dafür sind keine Internetverbindung, keine Python-Installation und kein separater Dienst nötig.
 
-Pro Wiedergabe lässt sich ein AirPlay-Empfänger wählen. Die Kachel bietet Start, Stopp, Titelwechsel und Lautstärke für die von der Musikzentrale gestartete Wiedergabe. Manche Empfänger verlangen vor der ersten Wiedergabe eine Kopplung. Der erste Live-Test verwendete einen LMS-MP3-Titel auf Sonos Büro.
+Pro Wiedergabe lässt sich ein AirPlay-Empfänger wählen. Die Kachel bietet Start, Stopp, Titelwechsel und Lautstärke für die von der Musikzentrale gestartete Wiedergabe. Der erste Live-Test verwendete einen LMS-MP3-Titel auf Sonos Büro.
 
 Bei Musik aus LMS und Plex sendet die Musikzentrale das Albumcover aus der Musikkachel als JPEG an AirPlay-Empfänger, die Cover-Metadaten unterstützen. Fehlt das Bild oder antwortet der Musikserver beim Bildabruf zu spät, läuft der Titel ohne Cover.
-
-Die Apple-TV-Wiedergabe verwendet die AirPlay-Kopplung mit PIN und PTP. Der enthaltene Decoder unterstützt MP3, WAV, FLAC und Ogg Vorbis. Für den PTP-Takt muss Symcon lokal UDP 319 und 320 belegen können. Unter Linux hängt das von den Berechtigungen des Symcon-Dienstes ab.
 
 ## Bedienung
 
@@ -58,3 +56,7 @@ Die Apple-TV-Wiedergabe verwendet die AirPlay-Kopplung mit PIN und PTP. Der enth
 - **Alles** zeigt die Treffer nach Alben, Interpreten, Titeln und Radiosendern. **Mehr anzeigen** öffnet die gewählte Rubrik und lädt dort weitere Treffer nach.
 
 Für Symcon-Skripte stehen `MUSIKZENTRALE_PlayRadio($InstanzID)` und `MUSIKZENTRALE_ControlPlayback($InstanzID, 'stop')` zur Verfügung. Weitere Steuerbefehle sind `pause`, `resume`, `previous` und `next`.
+
+## Unterstützung
+
+[Weiterentwicklung über PayPal unterstützen](https://paypal.me/mbstern)

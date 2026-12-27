@@ -5,13 +5,11 @@ require_once __DIR__ . '/MusicNetwork.php';
 require_once __DIR__ . '/MusicCatalog.php';
 require_once __DIR__ . '/MusicPlayers.php';
 require_once __DIR__ . '/MusicAirPlay.php';
-require_once __DIR__ . '/AppleTvPlayback.php';
 
 use SymconMusic\MusicCatalog;
 use SymconMusic\MusicNetwork;
 use SymconMusic\MusicPlayers;
 use SymconMusic\MusicAirPlay;
-use SymconMusic\AppleTvPlayback;
 
 class Musikzentrale extends IPSModule
 {
@@ -104,7 +102,9 @@ class Musikzentrale extends IPSModule
 
     private function Players(): array
     {
-        return array_diff_key($this->Attribute('Players'), $this->Attribute('SonosSatellites'));
+        return array_filter(array_diff_key($this->Attribute('Players'), $this->Attribute('SonosSatellites')),
+            static fn (array $player): bool => ($player['provider'] ?? '') !== 'airplay' ||
+                !MusicNetwork::isAppleTV($player));
     }
 
     protected function AirPlay(string $action, array $data): array
@@ -114,9 +114,6 @@ class Musikzentrale extends IPSModule
 
     private function AirPlayTarget(array $target, string $action, array $data = []): array
     {
-        if (AppleTvPlayback::supports($target) && !in_array($action, ['pair_begin', 'pair_finish'], true)) {
-            return $this->AppleTv()->call($target, $action, $data);
-        }
         $sonosMembers = [];
         if ($action === 'play') $data['sonos'] = str_starts_with(strtolower($target['model'] ?? ''), 'sonos');
         if (in_array($action, ['play', 'start', 'next', 'previous'], true)) {
@@ -134,17 +131,6 @@ class Musikzentrale extends IPSModule
         $result = $this->AirPlay($action, ['recipient' => $target['uid'], 'address' => $target['url']] + $data);
         if ($sonosMembers !== []) $this->RememberSonosAirPlayStop($sonosMembers, false);
         return $result;
-    }
-
-    protected function AppleTv(): AppleTvPlayback
-    {
-        return new AppleTvPlayback($this->InstanceID);
-    }
-
-    public function RunAppleTvPlayback(): void
-    {
-        if (IPS_GetKernelRunlevel() !== KR_READY || !$this->Primary()) return;
-        $this->AppleTv()->run(fn (string $id) => $this->Sources()[$id] ?? []);
     }
 
     private function BufferArray(string $name): array
@@ -182,14 +168,30 @@ class Musikzentrale extends IPSModule
 
     public function DiscoverMusic(): string
     {
+        return $this->ScanMusic(true, true, '');
+    }
+
+    public function DiscoverServers(string $activation = ''): string
+    {
+        return $this->ScanMusic(true, false, $activation);
+    }
+
+    public function DiscoverPlayers(string $activation = ''): string
+    {
+        return $this->ScanMusic(false, true, $activation);
+    }
+
+    private function ScanMusic(bool $scanServers, bool $scanPlayers, string $activation): string
+    {
         try {
             $knownServers = $this->MusicServerRows();
             $knownPlayers = $this->Players();
             $network = $this->Network();
             $api = new MusicPlayers($network);
-            $airPlay = $network->discoverAirPlay();
+            $airPlay = $scanPlayers ? $network->discoverAirPlay() : [];
             try {
-                $candidates = $network->discover();
+                $candidates = $scanServers && $scanPlayers ? $network->discover()
+                    : $network->discoverScope($scanServers ? 'servers' : 'players');
             } catch (RuntimeException $error) {
                 if ($airPlay === []) throw $error;
                 $candidates = [];
@@ -200,10 +202,10 @@ class Musikzentrale extends IPSModule
             $deadline = microtime(true) + 8;
             foreach ($candidates as $candidate) {
                 if ($candidate['provider'] !== 'upnp') {
-                    $sources[] = $candidate;
+                    if ($scanServers) $sources[] = $candidate;
                     continue;
                 }
-                if (microtime(true) >= $deadline) continue;
+                if (!$scanPlayers || microtime(true) >= $deadline) continue;
                 $host = parse_url($candidate['url'], PHP_URL_HOST);
                 $key = $host . '|' . (int) parse_url($candidate['url'], PHP_URL_PORT);
                 if (isset($networks[$key])) continue;
@@ -248,39 +250,46 @@ class Musikzentrale extends IPSModule
                     // Keep servers requiring configuration in the discovery list.
                 }
             }
-            foreach ($saved as $server) {
-                if ($server['provider'] !== 'lms') continue;
-                try {
-                    foreach ($api->discoverLms($server) as $target) $this->RememberPlayer($players, $target);
-                } catch (RuntimeException) {}
+            if ($scanServers) {
+                $this->StoreBuffer('DiscoveredSources', $sources);
+                $this->Store('Sources', $saved);
             }
-            $nativeModels = [];
-            foreach ($players as $target) {
-                if (!in_array($target['provider'], ['sonos', 'bose'], true)) continue;
-                $host = parse_url($target['url'], PHP_URL_HOST);
-                $nativeModels[$host] = ($target['model'] ?? '') ?: ($target['provider'] === 'sonos' ? 'Sonos' : 'Bose');
+            if ($scanPlayers) {
+                foreach ($saved as $server) {
+                    if ($server['provider'] !== 'lms') continue;
+                    try {
+                        foreach ($api->discoverLms($server) as $target) $this->RememberPlayer($players, $target);
+                    } catch (RuntimeException) {}
+                }
+                $nativeModels = [];
+                foreach ($players as $target) {
+                    if (!in_array($target['provider'], ['sonos', 'bose'], true)) continue;
+                    $host = parse_url($target['url'], PHP_URL_HOST);
+                    $nativeModels[$host] = ($target['model'] ?? '') ?: ($target['provider'] === 'sonos' ? 'Sonos' : 'Bose');
+                }
+                foreach ($airPlay as $receiver) {
+                    if (MusicNetwork::isAppleTV($receiver)) continue;
+                    $receiver['model'] = $nativeModels[$receiver['url']] ?? $receiver['model'];
+                    $this->RememberPlayer($players, ['id' => MusicPlayers::id('airplay', $receiver['uid']),
+                        'provider' => 'airplay'] + $receiver);
+                }
+                $this->Store('Players', $players);
+                $this->SetBuffer('SonosGroups', '');
+                $this->SonosGroups($players);
             }
-            foreach ($airPlay as $receiver) {
-                $receiver['model'] = $nativeModels[$receiver['url']] ?? $receiver['model'];
-                $this->RememberPlayer($players, ['id' => MusicPlayers::id('airplay', $receiver['uid']),
-                    'provider' => 'airplay'] + $receiver);
-            }
-            $this->StoreBuffer('DiscoveredSources', $sources);
-            $this->Store('Sources', $saved);
-            $this->Store('Players', $players);
-            $this->SetBuffer('SonosGroups', '');
-            $this->SonosGroups($players);
             $this->PublishMusicConfiguration();
-            $this->ReloadForm();
+            $this->RefreshMusicLists($activation);
             $newServers = count(array_diff_key($this->MusicServerRows(), $knownServers));
             $newPlayers = array_diff_key($this->Players(), $knownPlayers);
             $newAirPlay = count(array_filter($newPlayers, static fn ($player) => $player['provider'] === 'airplay'));
             $otherPlayers = count($newPlayers) - $newAirPlay;
             $found = [];
             if ($newServers > 0) $found[] = $newServers . ($newServers === 1 ? ' neuer Musikserver' : ' neue Musikserver');
-            if ($otherPlayers > 0) $found[] = $otherPlayers . ($otherPlayers === 1 ? ' neuer Player' : ' neue Player');
+            if ($otherPlayers > 0) $found[] = $otherPlayers . ($otherPlayers === 1 ? ' neues Wiedergabegerät' : ' neue Wiedergabegeräte');
             if ($newAirPlay > 0) $found[] = $newAirPlay . ($newAirPlay === 1 ? ' neuer AirPlay-Empfänger' : ' neue AirPlay-Empfänger');
-            $summary = $found === [] ? 'Keine neuen Musikserver oder Player gefunden.'
+            $empty = $scanServers && $scanPlayers ? 'Keine neuen Musikserver oder Wiedergabegeräte gefunden.'
+                : ($scanServers ? 'Keine neuen Musikserver gefunden.' : 'Keine neuen Wiedergabegeräte gefunden.');
+            $summary = $found === [] ? $empty
                 : implode(', ', $found) . ' gefunden.';
             return $summary;
         } catch (RuntimeException $error) {
@@ -473,6 +482,7 @@ class Musikzentrale extends IPSModule
             $activation = json_encode($draft);
             PHP;
         foreach ($form['elements'] as &$panel) {
+            $panel['items'][1]['onClick'] = $captureActivation . "\n" . $panel['items'][1]['onClick'];
             $list = &$panel['items'][0];
             foreach (['onEdit', 'onAdd', 'onDelete'] as $event) {
                 if (isset($list[$event])) $list[$event] = $captureActivation . "\n" . $list[$event];
@@ -480,63 +490,10 @@ class Musikzentrale extends IPSModule
             unset($list);
         }
         unset($panel);
-        $appleTVs = $this->PairableAppleTVs();
-        if ($appleTVs !== []) {
-            $options = array_values(array_map(static fn ($player) =>
-                ['caption' => $player['name'] . ' (' . $player['model'] . ')', 'value' => $player['id']], $appleTVs));
-            $form['actions'][] = [
-                'type' => 'PopupButton', 'caption' => 'Apple TV koppeln',
-                'popup' => [
-                    'caption' => 'Apple TV koppeln', 'closeCaption' => 'Abbrechen',
-                    'items' => [
-                        ['type' => 'Select', 'name' => 'AirPlayPairTarget', 'caption' => 'Apple TV', 'options' => $options],
-                        ['type' => 'Button', 'caption' => 'PIN anzeigen',
-                            'onClick' => 'MUSIKZENTRALE_BeginAppleTVPairing($id, $AirPlayPairTarget);'],
-                        ['type' => 'Label', 'name' => 'AirPlayPairStatus', 'caption' => ''],
-                        ['type' => 'PasswordTextBox', 'name' => 'AirPlayPairPin', 'caption' => 'Vierstelliger Code vom Apple TV', 'value' => ''],
-                    ],
-                    'buttons' => [['caption' => 'Koppeln', 'onClick' =>
-                        'echo MUSIKZENTRALE_FinishAppleTVPairing($id, $AirPlayPairTarget, $AirPlayPairPin);']],
-                ],
-            ];
-        }
         if (!$this->Primary()) {
             array_unshift($form['actions'], ['type' => 'Label', 'caption' => 'Die erste Musikzentrale stellt die Kachel bereit.']);
         }
         return json_encode($form, JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE);
-    }
-
-    private function PairableAppleTVs(): array
-    {
-        return array_filter($this->Players(), static fn ($player) => $player['allowed'] &&
-            $player['provider'] === 'airplay' && str_starts_with($player['model'] ?? '', 'Apple TV'));
-    }
-
-    public function BeginAppleTVPairing(string $id): void
-    {
-        $this->UpdateFormField('AirPlayPairPin', 'value', '');
-        try {
-            $player = $this->PairableAppleTVs()[$id] ?? throw new RuntimeException('Bitte ein freigegebenes Apple TV wählen.');
-            $this->AirPlayTarget($player, 'pair_begin');
-            $message = 'Den Code auf dem Apple TV ablesen und hier eingeben.';
-        } catch (RuntimeException $error) {
-            $message = $error->getMessage();
-        }
-        $this->UpdateFormField('AirPlayPairStatus', 'caption', $message);
-    }
-
-    public function FinishAppleTVPairing(string $id, string $pin): string
-    {
-        try {
-            $player = $this->PairableAppleTVs()[$id] ?? throw new RuntimeException('Bitte ein freigegebenes Apple TV wählen.');
-            $pin = trim($pin);
-            if (!preg_match('/\A[0-9]{4}\z/', $pin)) return 'Bitte den vierstelligen Code vom Apple TV eingeben.';
-            $this->AirPlayTarget($player, 'pair_finish', ['pin' => $pin]);
-            $this->UpdateFormField('AirPlayPairPin', 'value', '');
-            return 'MESSAGE:Apple TV ist mit der Musikzentrale gekoppelt.';
-        } catch (RuntimeException $error) {
-            return $error->getMessage();
-        }
     }
 
     public function ServerRowForm(string $id): string

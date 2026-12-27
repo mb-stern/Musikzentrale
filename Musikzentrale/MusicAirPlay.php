@@ -28,8 +28,7 @@ final class MusicAirPlay
             }
             return ['state' => 'stopped'];
         }
-        $timeout = in_array($action, ['pair_begin', 'pair_finish'], true) ? 13000 : 3200;
-        return $this->request($this->endpoint($directory), $action, $data, $timeout);
+        return $this->request($this->endpoint($directory), $action, $data, 3200);
     }
 
     private function endpoint(string $directory): array

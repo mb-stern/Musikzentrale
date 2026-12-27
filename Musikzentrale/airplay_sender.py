@@ -67,12 +67,12 @@ def airplay_error(error):
     if isinstance(error, exceptions.HttpError):
         status = error.status_code
         if status in (401, 403, 470):
-            return f'AirPlay-Zugriff abgewiesen (HTTP {status}). Beim Apple TV die Kopplung prüfen.'
+            return f'AirPlay-Zugriff abgewiesen (HTTP {status}).'
         return f'AirPlay-Empfänger meldet HTTP {status}.'
     if isinstance(error, (exceptions.AuthenticationError, exceptions.NoCredentialsError)):
-        return 'AirPlay-Authentifizierung fehlgeschlagen. Beim Apple TV die Kopplung prüfen.'
+        return 'AirPlay-Authentifizierung fehlgeschlagen.'
     if isinstance(error, TimeoutError):
-        return 'Apple TV hat nicht rechtzeitig geantwortet.'
+        return 'Der AirPlay-Empfänger hat nicht rechtzeitig geantwortet.'
     return type(error).__name__
 
 
@@ -208,7 +208,6 @@ class AirPlaySender:
         self.lock = asyncio.Lock()
         self.storage = storage
         self.storage_error = storage_error
-        self.pairing = None
 
     async def resolve(self, recipient, host):
         address = ipaddress.IPv4Address(host)
@@ -231,44 +230,6 @@ class AirPlaySender:
         if task is not None and not task.done():
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
-
-    async def close_pairing(self):
-        pending, self.pairing = self.pairing, None
-        if pending is not None:
-            await pending[1].close()
-
-    async def begin_pairing(self, recipient, address):
-        if self.storage_error:
-            raise ValueError('Die Kopplungsdatei auf dem Symcon-Server ist nicht lesbar.')
-        await self.close_pairing()
-        await self.resolve(recipient, address)
-        handler = await pyatv.pair(self.receivers[recipient], Protocol.RAOP, asyncio.get_running_loop(),
-                                   storage=self.storage, name='Symcon Musikzentrale')
-        try:
-            await asyncio.wait_for(handler.begin(), timeout=7)
-        except BaseException:
-            await handler.close()
-            raise
-        self.pairing = (recipient, handler, time.monotonic() + 120)
-
-    async def finish_pairing(self, recipient, pin):
-        if not isinstance(pin, str) or len(pin) != 4 or not pin.isascii() or not pin.isdigit():
-            raise ValueError('Bitte den vierstelligen Code vom Apple TV eingeben.')
-        if self.pairing is None or self.pairing[0] != recipient:
-            raise ValueError('Zuerst für dieses Apple TV «PIN anzeigen» wählen.')
-        if time.monotonic() >= self.pairing[2]:
-            await self.close_pairing()
-            raise ValueError('Der Code ist abgelaufen. Bitte einen neuen PIN anzeigen.')
-        handler = self.pairing[1]
-        try:
-            handler.pin(int(pin))
-            await asyncio.wait_for(handler.finish(), timeout=9)
-            if not handler.has_paired:
-                raise ValueError('Apple TV hat die Kopplung nicht bestätigt.')
-            if self.storage is not None:
-                await self.storage.save()
-        finally:
-            await self.close_pairing()
 
     def launch(self):
         self.failure = ''
@@ -438,12 +399,6 @@ class AirPlaySender:
         if action == 'status':
             return await self.status(data['recipient'])
         async with self.lock:
-            if action == 'pair_begin':
-                await self.begin_pairing(data['recipient'], data['address'])
-                return {'ok':True}
-            if action == 'pair_finish':
-                await self.finish_pairing(data['recipient'], data['pin'])
-                return {'ok':True}
             if action == 'play':
                 recipient, tracks = data['recipient'], data['tracks']
                 if not isinstance(tracks, list) or not 1 <= len(tracks) <= 50:
@@ -542,20 +497,14 @@ async def main(folder):
             result = await sender.dispatch(req.match_info['action'], await req.json())
         except (KeyError, ValueError, TypeError) as error:
             return web.json_response({'error':str(error)})
-        except exceptions.PairingError:
-            return web.json_response({'error':'Apple TV hat die Kopplung abgewiesen. Bitte den Code erneut anzeigen und prüfen.'})
         except Exception as error:
             return web.json_response({'error':'AirPlay-Sender: ' + airplay_error(error)})
         return web.json_response(result)
 
     async def idle_timeout():
         while ((sender.task is not None and not sender.task.done()) or sender.paused
-               or sender.pairing is not None or time.monotonic() - sender.last_request < 90):
+               or time.monotonic() - sender.last_request < 90):
             await asyncio.sleep(5)
-            if sender.pairing and time.monotonic() >= sender.pairing[2]:
-                async with sender.lock:
-                    if sender.pairing and time.monotonic() >= sender.pairing[2]:
-                        await sender.close_pairing()
 
     app = web.Application(client_max_size=262144)
     app.router.add_post('/{action}', request)
@@ -571,7 +520,6 @@ async def main(folder):
         await idle_timeout()
     finally:
         await sender.stop()
-        await sender.close_pairing()
         await runner.cleanup()
         if ready.exists() and json.loads(ready.read_text(encoding='utf-8')).get('token') == token:
             ready.unlink()

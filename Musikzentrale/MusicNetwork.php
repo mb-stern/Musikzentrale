@@ -206,6 +206,11 @@ class MusicNetwork
 
     public function discover(string $interface = ''): array
     {
+        return $this->discoverScope('all', $interface);
+    }
+
+    public function discoverScope(string $scope, string $interface = ''): array
+    {
         if (!function_exists('socket_create')) {
             throw new RuntimeException('Die PHP-Sockets-Erweiterung für die LAN-Suche fehlt.');
         }
@@ -235,6 +240,10 @@ class MusicNetwork
             foreach (['urn:schemas-upnp-org:device:ZonePlayer:1', 'urn:schemas-upnp-org:device:MediaRenderer:1', 'urn:schemas-upnp-org:service:AVTransport:1'] as $type) {
                 $requests[] = ['239.255.255.250', 1900,
                     "M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 1\r\nST: $type\r\n\r\n"];
+            }
+            if ($scope !== 'all') {
+                $requests = array_filter($requests, static fn ($entry) =>
+                    ($entry[1] === 1900) === ($scope === 'players'));
             }
             $sent = false;
             foreach ($requests as [$address, $port, $message]) {
@@ -285,7 +294,13 @@ class MusicNetwork
                 if ($unidentified === []) break;
             }
         }
-        return array_values($found);
+        return array_values(array_filter($found, static fn (array $row): bool => !self::isAppleTV($row)));
+    }
+
+    public static function isAppleTV(array $row): bool
+    {
+        $model = trim((string) ($row['model'] ?? ''));
+        return preg_match('/^Apple[\s-]*TV(?:\d|[\s,(-]|$)/i', $model !== '' ? $model : trim($row['name'] ?? '')) === 1;
     }
 
     private static function bonjourServices(int $dns, string $type, int $browseTimeout, int $resolveSeconds): iterable
@@ -319,14 +334,10 @@ class MusicNetwork
     {
         $model = trim($model);
         return match ($model) {
-            'AppleTV5,3' => 'Apple TV HD',
-            'AppleTV6,2' => 'Apple TV 4K (1. Gen.)',
-            'AppleTV11,1' => 'Apple TV 4K (2. Gen.)',
-            'AppleTV14,1' => 'Apple TV 4K (3. Gen.)',
             'AudioAccessory5,1', 'AudioAccessorySingle5,1' => 'HomePod mini',
             'AudioAccessory1,1', 'AudioAccessory1,2' => 'HomePod',
             'AudioAccessory6,1' => 'HomePod (2. Gen.)',
-            default => preg_match('/\AAppleTV\d+,\d+\z/', $model) ? 'Apple TV' : $model,
+            default => $model,
         };
     }
 
