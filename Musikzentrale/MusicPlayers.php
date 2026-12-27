@@ -325,6 +325,19 @@ final class MusicPlayers
         $this->net->request($target['url'] . $path, $xml, ['Content-Type: application/xml']);
     }
 
+    public function jump(array $target, array $server, bool $track, int $value): void
+    {
+        if ($target['provider'] === 'lms') {
+            $args = $track ? ['playlist', 'index', $value] : ['time', $value];
+            $this->net->lms($server, $target['uid'], $args);
+            return;
+        }
+        $clock = sprintf('%02d:%02d:%02d', intdiv($value, 3600), intdiv($value, 60) % 60, $value % 60);
+        $this->av($target, 'Seek', ['Unit' => $track ? 'TRACK_NR' : 'REL_TIME',
+            'Target' => $track ? (string) ($value + 1) : $clock]);
+        if ($track) $this->av($target, 'Play', ['Speed' => 1]);
+    }
+
     public function transport(array $target, array $source, string $command): void
     {
         if ($target['provider'] === 'lms') {

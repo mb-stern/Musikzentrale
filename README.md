@@ -54,13 +54,17 @@ Bei Musik aus LMS und Plex sendet die Musikzentrale das Albumcover aus der Musik
 - Freigegebene Ausgaben eines Systems auswählen. Die Musikzentrale prüft die Gruppierung und steuert die Wiedergabe.
 - **Aktuelle Wiedergabe** steht oben. Die Musikzentrale fragt aktive Player regelmässig ab, auch wenn die Wiedergabe in einer anderen App gestartet wurde. Sonos- und LMS-Gruppen erscheinen gemeinsam. «Lautsprecher und Lautstärken» öffnet die Raumwahl und die Einzelregler. In der Trefferliste kann die Wiedergabe direkt beim Treffer gestartet werden.
 - Verfügbare Albumcover erscheinen unter **Aktuelle Wiedergabe**. Bei Sonos und LMS betrifft der Transport die angezeigte Gruppe, wenn alle zugehörigen Geräte freigegeben sind. Die Gruppenlautstärke kann auf den leisesten Player angeglichen werden.
-- **Wiedergabeliste** zeigt den aktuellen Titel hervorgehoben und bis zu 20 Titel pro Seite. Bei Sonos und LMS wird die Liste vom Gerät bzw. Server abgerufen. Bei Bose und AirPlay sind die über die Musikzentrale gestarteten Listen verfügbar. Eine bereits laufende ältere AirPlay-Senderinstanz liefert die neuen Daten erst nach ihrem Neustart.
-- **Fortschritt** zeigt die verstrichene Zeit und die Titeldauer, wenn der Player diese meldet. Für Live-Radio entfällt der Balken. Die Anzeige dient der Orientierung und lässt sich nicht verschieben.
+- **Wiedergabeliste** zeigt den aktuellen Titel hervorgehoben und bis zu 20 Titel pro Seite. Bei Sonos und LMS wird die Liste vom Gerät bzw. Server abgerufen. Bei Bose und AirPlay sind die über die Musikzentrale gestarteten Listen verfügbar. Bei steuerbaren Listen startet ein Klick auf eine Zeile den gewählten Titel in derselben Liste. Bei Gruppen gilt die Auswahl für die ganze Gruppe. Ein bereits laufender älterer AirPlay-Sender unterstützt die neuen Funktionen erst nach seinem Neustart.
+- **Fortschritt** zeigt die verstrichene Zeit und die Titeldauer, wenn der Player diese meldet. Für Live-Radio entfällt der Balken. Ein Klick oder Ziehen auf dem Regler springt im laufenden Titel. Bei einer pausierten AirPlay-Wiedergabe bleibt die neue Position bis zum Fortsetzen gespeichert. Je nach Gerät und Dateiformat kann das Springen eingeschränkt sein.
 - Die Musikzentrale aktualisiert pro Sekunde bis zu drei freigegebene Geräte. Geänderte und spielende Geräte haben Vorrang. Bei mehreren aktiven Gruppen oder langen Antwortzeiten kann die Aktualisierung länger dauern.
 - Ein Klick aufs Cover öffnet die Detailansicht für diesen Lautsprecher über die ganze Kachel. Das Schliesskreuz oder Escape führt zurück zur Übersicht.
 - **Alles** zeigt die Treffer nach Alben, Interpreten, Titeln und Radiosendern. **Mehr anzeigen** öffnet die gewählte Rubrik und lädt dort weitere Treffer nach.
 
 Für Symcon-Skripte stehen `MUSIKZENTRALE_PlayRadio($InstanzID)` und `MUSIKZENTRALE_ControlPlayback($InstanzID, 'stop')` zur Verfügung. Weitere Steuerbefehle sind `pause`, `resume`, `previous` und `next`.
+
+## Diagnose der Sprachsteuerung
+
+Im Debug-Fenster der Musikzentrale zeigt «ESP-Musik» den aufgerufenen Musikbefehl, seine Laufzeit und bei der Suche die Trefferzahl. Fehlgeschlagene Anfragen werden als Warnung in Symcon protokolliert.
 
 ## Unterstützung
 

@@ -430,6 +430,27 @@ class AirPlaySender:
                 self.offset = 0
             elif action == 'pause':
                 await self.pause()
+            elif action in ('queue_play', 'seek'):
+                if not self.paused and (self.task is None or self.task.done()):
+                    raise ValueError('Die Wiedergabe wurde bereits beendet.')
+                if data.get('expected_index') != self.position or self.position >= len(self.tracks):
+                    raise ValueError('Der laufende Titel hat gewechselt.')
+                value = data['value']
+                selecting = action == 'queue_play'
+                index = value if selecting else self.position
+                if type(value) is not int or value < 0 or index >= len(self.tracks):
+                    raise ValueError('Ungültige Position.')
+                if not selecting and (self.tracks[index].get('kind') == 'station' or
+                                      value >= (self.tracks[index].get('duration') or 0)):
+                    raise ValueError('Ungültige Spielzeit.')
+                remain_paused = self.paused and not selecting
+                await self.stop()
+                self.position = index
+                self.offset = 0 if selecting else value
+                self.track_progress = TrackProgress()
+                self.volume = data.get('initial_volume', self.volume)
+                if not remain_paused:
+                    self.launch()
             elif action in ('next', 'previous', 'start'):
                 step = {'next':1, 'previous':-1, 'start':0}[action]
                 position = self.position + step
@@ -478,7 +499,7 @@ class AirPlaySender:
         status = {'state':state, 'volume':volume, 'transport_commands':commands}
         if item.get('kind') == 'station':
             return status | {'station':item['title']}
-        status.update(queue_index=index, queue_count=len(self.tracks), duration=item.get('duration', 0),
+        status.update(jump_supported=True, queue_index=index, queue_count=len(self.tracks), duration=item.get('duration', 0),
                       position=self.offset + (0 if self.paused else self.track_progress.seconds))
         return status | {key:item[key] for key in ('title','artist','album','cover_url') if key in item}
 

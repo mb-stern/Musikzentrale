@@ -224,6 +224,12 @@
   .timeline { display:flex; gap:.45rem; align-items:center; font-size:.78rem;
     font-variant-numeric:tabular-nums; margin:.25rem 0 .4rem; }
   .timeline progress { flex:1; width:0; height:.6rem; accent-color:var(--tile-accent); }
+  .timeline input[type=range] { flex:1; min-width:0; width:0; margin:0; padding:0; height:1.4rem; cursor:pointer; accent-color:var(--tile-accent); }
+  @media(pointer:coarse) { .timeline input[type=range] { height:1.9rem; } }
+  .queue-list li:has(button) { padding:0; }
+  .queue-list li button { display:flex; align-items:center; gap:.5rem; width:100%; min-height:2.25rem;
+    font:inherit; color:inherit; text-align:left; background:transparent; border:0; padding:.35rem; }
+  .queue-list li button:hover, .queue-list li button:focus-visible { background:color-mix(in srgb,var(--tile-accent) 14%,transparent); outline-offset:-2px; }
   .queue-list { list-style:none; margin:0; padding:0; max-height:min(32vh,18rem); overflow:auto; }
   .queue-list li { display:flex; align-items:center; gap:.5rem; padding:.35rem; font-size:.86rem; }
   .queue-list li[aria-current] { background:color-mix(in srgb,var(--tile-accent) 18%,transparent);
@@ -249,6 +255,11 @@
   }
   @media (max-width:340px) {
     body { padding-bottom:.35rem; }
+  }
+  @media (max-height:710px) {
+    body:has(.timeline input) { padding-bottom:.1rem; }
+    #music .room:has(.timeline input) > .timeline { margin-block:0; }
+    #music .room:has(.timeline input) .room-volume { margin-block:0; }
   }
   @media (max-height:560px) {
     #music .room:has(.timeline) .playing { --now-size:48px; }
@@ -824,8 +835,11 @@ function tickClocks() {
         if (!c) continue;
         const elapsed = c.running ? Math.min(10, (performance.now() - c.at) / 1000) : 0;
         const value = Math.min(c.total, c.seconds + elapsed);
+        const bar = line.querySelector('progress,input');
+        if (bar.dataset.editing || bar.disabled) continue;
         line.firstChild.textContent = clockText(value);
-        line.querySelector('progress').value = value;
+        bar.value = Math.floor(value);
+        bar.setAttribute('aria-valuetext', clockText(value));
     }
 }
 setInterval(tickClocks, 1000);
@@ -843,6 +857,37 @@ function updateClocks(outputs) {
             seconds:Math.max(0, Number(item.position) || 0), at:performance.now()});
     }
     tickClocks();
+}
+
+async function jumpPlayback(control, item, members, action, value, extra = {}) {
+    if (cardBusy) return;
+    const revision = ++playbackRevision;
+    playbackRefreshPending = false;
+    cardBusy++;
+    control.disabled = true;
+    try {
+        await send(action, {target_id:item.target_id, expected_members:members,
+            expected_index:item.queue_index ?? 0, expected_title:item.title ?? '', value, ...extra});
+        for (const wait of [120, 350, 650]) {
+            await new Promise(resolve => setTimeout(resolve, wait));
+            if (revision !== playbackRevision) break;
+            const reply = await send('refresh', {target_id:item.target_id});
+            const current = reply.outputs.find(o => o.target_id === item.target_id);
+            if (!current || !current.status_known) continue;
+            applyPlaybackReply(reply.outputs, revision);
+            if (action === 'seek' ? Math.abs(current.position - value) <= 3 : current.queue_index === value) break;
+        }
+    } catch (error) {
+        playError(error.message || 'Position konnte nicht geändert werden.');
+    } finally {
+        control.disabled = false;
+        cardBusy--;
+        if (state && revision === playbackRevision) {
+            renderOutputs(state.outputs);
+            tickClocks();
+            void loadCover();
+        }
+    }
 }
 
 async function loadQueue(view, offset) {
@@ -877,7 +922,13 @@ async function loadQueue(view, offset) {
             }
             if (entry.duration > 0) time.textContent = clockText(entry.duration);
             if (index === view.index) row.setAttribute('aria-current', 'true');
-            row.append(number, label, time);
+            if (view.editable) {
+                const select = button('', () => jumpPlayback(select, view.item, view.members,
+                    'queue_play', index, {offset:page.offset, revision:page.revision}));
+                select.setAttribute('aria-label', 'Titel ' + (index + 1) + ' abspielen · ' + label.textContent);
+                select.append(number, label, time);
+                row.append(select);
+            } else row.append(number, label, time);
             list.append(row);
         }
         const nav = document.createElement('div');
@@ -911,19 +962,47 @@ setInterval(() => {
     }
 }, 15000);
 
-function appendTimeline(card, item) {
+function appendTimeline(card, item, rooms) {
+    const members = rooms.map(r => r.target_id);
+    const editable = item.jump_supported && (!item.group_id || item.group_id === item.target_id) &&
+        members.length === (item.group_size || 1) && rooms.every(r => canControl(r) && r.status_known && !r.stale);
     const id = item.target_id;
     const clock = clocks.get(id);
     if (clock) {
         const line = document.createElement('div');
         line.className = 'timeline';
         line.dataset.player = id;
-        const bar = document.createElement('progress');
+        const bar = document.createElement(editable ? 'input' : 'progress');
         bar.setAttribute('aria-label', 'Titelfortschritt');
         bar.max = clock.total;
         bar.value = clock.seconds;
         const elapsed = document.createElement('span');
         elapsed.textContent = clockText(clock.seconds);
+        if (editable) {
+            bar.type = 'range';
+            bar.min = 0;
+            bar.max = Math.max(0, Math.ceil(clock.total) - 1);
+            bar.step = 1;
+            bar.value = Math.floor(clock.seconds);
+            bar.setAttribute('aria-label', 'Spielposition · ' + (item.target_name || 'Titel'));
+            const release = () => {
+                delete bar.dataset.editing;
+                sliderEditingUntil = 0;
+            };
+            bar.addEventListener('pointerdown', () => {
+                bar.dataset.editing = '1';
+                sliderEditingUntil = Date.now() + 15000;
+            });
+            bar.addEventListener('input', () => {
+                elapsed.textContent = clockText(Number(bar.value));
+                bar.setAttribute('aria-valuetext', elapsed.textContent);
+            });
+            for (const event of ['pointerup','pointercancel','blur','lostpointercapture']) bar.addEventListener(event, release);
+            bar.addEventListener('change', () => {
+                release();
+                void jumpPlayback(bar, item, members, 'seek', Number(bar.value));
+            });
+        }
         line.append(elapsed, bar, clockText(clock.total));
         card.append(line);
     }
@@ -931,7 +1010,7 @@ function appendTimeline(card, item) {
         queueViews.delete(id);
         return;
     }
-    const key = JSON.stringify([item.title, item.artist, item.queue_index, item.queue_count, item.queue_revision, item.playback_source]);
+    const key = JSON.stringify([item.title, item.artist, item.queue_index, item.queue_count, item.queue_revision, item.playback_source, editable, members]);
     let view = queueViews.get(id);
     if (!view || view.key !== key) {
         const panel = document.createElement('details');
@@ -942,7 +1021,7 @@ function appendTimeline(card, item) {
         summary.textContent = 'Wiedergabeliste · ' + (item.queue_count ? (index + 1) + ' von ' + item.queue_count : 'Titel ' + (index + 1));
         panel.append(summary, body);
         panel.open = !!view?.open;
-        view = {id, key, index, panel, summary, body, request:0, open:panel.open, offset: Math.floor(index / 20) * 20};
+        view = {id, key, index, item, members, editable, panel, summary, body, request:0, open:panel.open, offset: Math.floor(index / 20) * 20};
         queueViews.set(id, view);
         panel.addEventListener('toggle', () => {
             view.open = panel.open;
@@ -954,7 +1033,7 @@ function appendTimeline(card, item) {
 }
 
 function appendPlaybackControls(card, item, members, outputs) {
-    appendTimeline(card, item);
+    appendTimeline(card, item, members);
     if (item.group_id && item.group_size && (isOngoing(item) || members.length > 1)) {
         appendPlaybackGroup(card, item, members, outputs);
     } else if (canControl(item)) appendRoomControls(card, item);

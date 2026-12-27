@@ -18,7 +18,7 @@ class Musikzentrale extends IPSModule
     private const KINDS = ['artist', 'album', 'track', 'station', 'playlist'];
     private const FAVORITE_KINDS = ['album', 'station', 'playlist'];
     private const COMMANDS = ['start', 'pause', 'stop', 'previous', 'next'];
-    private const TIMELINE = ['position', 'duration', 'position_at', 'queue_index', 'queue_count', 'queue_revision', 'queue_available'];
+    private const TIMELINE = ['jump_supported', 'position', 'duration', 'position_at', 'queue_index', 'queue_count', 'queue_revision', 'queue_available'];
     private const PLAYBACK_METADATA = [...self::TIMELINE, 'title', 'album', 'artist', 'station', 'radio_text', 'uri', 'cover_url', 'playback_source'];
     private ?MusicNetwork $network = null;
 
@@ -117,7 +117,7 @@ class Musikzentrale extends IPSModule
     {
         $sonosMembers = [];
         if ($action === 'play') $data['sonos'] = str_starts_with(strtolower($target['model'] ?? ''), 'sonos');
-        if (in_array($action, ['play', 'start', 'next', 'previous'], true)) {
+        if (in_array($action, ['play', 'start', 'next', 'previous', 'queue_play', 'seek'], true)) {
             $players = $this->Players();
             foreach ($players as $player) {
                 if ($player['provider'] !== 'sonos' || parse_url($player['url'], PHP_URL_HOST) !== $target['url']) continue;
@@ -1164,6 +1164,7 @@ class Musikzentrale extends IPSModule
                 $row['state'] = 'stopped';
             }
             $item = array_intersect_key($row, $fields);
+            $item['jump_supported'] = self::SupportsJump($target, $row);
             if (!empty($item['radio_text'])) {
                 $item['radio_text'] = self::DistinctRadioText($item);
             }
@@ -1665,6 +1666,7 @@ class Musikzentrale extends IPSModule
 
     public function VoiceMusic(string $json): string
     {
+        $started = microtime(true);
         $request = strlen($json) <= 4096 ? json_decode($json, true, 12) : null;
         $result = ['handled' => true, 'ok' => false, 'error' => 'Ungültige Musikanfrage.'];
         if (is_array($request) && is_string($request['tool'] ?? null) && is_array($request['arguments'] ?? null)) {
@@ -1674,6 +1676,18 @@ class Musikzentrale extends IPSModule
                 $result['error'] = $error->getMessage();
             }
         }
+        // No utterances, media URLs, keys or raw tool arguments in the diagnostics.
+        $tool = is_array($request) ? ($request['tool'] ?? null) : null;
+        $label = is_string($tool) && preg_match('/^music_[a-z_]{1,24}$/D', $tool) ? $tool : 'music';
+        $elapsed = (int) round((microtime(true) - $started) * 1000);
+        $summary = $label . ' · ' . $elapsed . ' ms';
+        if (isset($result['results'])) $summary .= ' · ' . count($result['results']) . ' Treffer';
+        if (!empty($result['source_errors'])) $summary .= ' · Quellenfehler ' . count($result['source_errors']);
+        if (!$result['ok']) {
+            $summary .= ' · ' . preg_replace('~https?://\\S+~i', '[Adresse]', $result['error']);
+            if (method_exists($this, 'LogMessage')) $this->LogMessage($summary, KL_WARNING);
+        }
+        if (method_exists($this, 'SendDebug')) $this->SendDebug('ESP-Musik', $summary, 0);
         return json_encode($result, JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE);
     }
 
@@ -1830,7 +1844,64 @@ class Musikzentrale extends IPSModule
             $items[] = ['title' => (string) ($track['title'] ?? ''), 'artist' => (string) ($track['artist'] ?? ''),
                 'duration' => max(0, (int) ($track['duration'] ?? 0))];
         }
-        return ['offset' => $offset, 'total' => max(0, (int) $page['total']), 'items' => $items];
+        $total = max(0, (int) $page['total']);
+        $revision = hash('sha256', json_encode([$id, $offset, $total, $items], JSON_INVALID_UTF8_SUBSTITUTE));
+        return compact('offset', 'total', 'items', 'revision');
+    }
+
+    private static function SupportsJump(array $target, array $row): bool
+    {
+        if (!empty($row['station']) || empty($row['status_known']) || !empty($row['stale']) ||
+            !in_array($row['state'], ['playing', 'paused'], true)) return false;
+        if (($row['playback_source'] ?? '') === 'airplay') return !empty($row['jump_supported']);
+        return match ($target['provider']) {
+            'sonos' => !empty($row['queue_available']),
+            'lms' => true,
+            'bose' => !empty($row['queue_count']),
+            default => false,
+        };
+    }
+
+    private function JumpPlayback(array $input, array $targets, MusicPlayers $api): array
+    {
+        $track = $input['action'] === 'queue_play';
+        $value = $input['value'] ?? null;
+        if (!is_int($value) || $value < 0) throw new RuntimeException('Ungültige Position.');
+        $requested = $this->Player($targets, self::Text($input['target_id'] ?? null));
+        [$leader] = $this->Group($requested, $targets, self::Ids($input['expected_members'] ?? null, $targets));
+        if ($requested['id'] !== $leader['id']) throw new RuntimeException('Die Gruppe hat sich geändert.');
+        $status = $this->ReadPlayer($leader, $targets);
+        $target = $leader;
+        if ($leader['provider'] === 'sonos') {
+            $sender = $this->SonosAirPlaySessions($targets, $this->Snapshot())[$leader['id']] ?? null;
+            if ($sender !== null) {
+                $target = $this->Player($targets, $sender);
+                $status = $this->ReadPlayer($target, $targets);
+            }
+        }
+        $id = $target['id'];
+        if (!self::SupportsJump($target, $status) || ($input['expected_index'] ?? null) !== ($status['queue_index'] ?? 0) ||
+            ($input['expected_title'] ?? '') !== ($status['title'] ?? '')) {
+            throw new RuntimeException('Titel gewechselt oder Springen nicht verfügbar. Bitte die Wiedergabe prüfen.');
+        }
+        if ($track) {
+            $page = $this->PlaybackQueue($input, $targets, $api);
+            if (($input['revision'] ?? '') !== $page['revision'] || !isset($page['items'][$value - $page['offset']])) {
+                throw new RuntimeException('Die Wiedergabeliste hat sich geändert. Bitte erneut öffnen.');
+            }
+        } elseif ($value >= ($status['duration'] ?? 0)) {
+            throw new RuntimeException('Die Spielzeit liegt ausserhalb des Titels.');
+        }
+        if ($target['provider'] === 'airplay') {
+            $this->AirPlayTarget($target, $input['action'], ['value' => $value, 'expected_index' => $status['queue_index']]);
+        } elseif ($track && $target['provider'] === 'bose') {
+            if (!$this->SkipBose($id, $value - $status['queue_index'])) throw new RuntimeException('Titel nicht verfügbar.');
+        } else {
+            $api->jump($target, $this->Server($target), $track, $value);
+            if ($track && $target['provider'] === 'sonos') $this->RememberSonosPause($id, false);
+        }
+        $this->QueuePlaybackRefresh($id);
+        return ['target_id' => $leader['id']];
     }
 
     protected function MusicRequest(array $input): array
@@ -1843,6 +1914,9 @@ class Musikzentrale extends IPSModule
         switch ($action) {
             case 'state':
                 return $this->State($sources, $targets);
+            case 'queue_play':
+            case 'seek':
+                return $this->JumpPlayback($input, $targets, $api);
             case 'queue':
                 return $this->PlaybackQueue($input, $targets, $api);
             case 'playback':
