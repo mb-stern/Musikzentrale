@@ -230,9 +230,19 @@ final class MusicPlayers
         try {
             $position = $this->net->soap($reader, 'AVTransport', 'GetPositionInfo', ['InstanceID' => 0], 700);
         } catch (RuntimeException) {
-            return $row;
+            $position = null;
         }
-        $uri = MusicNetwork::node($position, 'TrackURI');
+        $uri = $position === null ? '' : MusicNetwork::node($position, 'TrackURI');
+        if ($uri === '' || $uri === 'NOT_IMPLEMENTED') {
+            // TV has no track metadata. Ask for the active input independently.
+            try {
+                $media = $this->net->soap($reader, 'AVTransport', 'GetMediaInfo', ['InstanceID' => 0], 450);
+                $input = MusicNetwork::node($media, 'CurrentURI');
+                if (str_starts_with($input, 'x-sonos-htastream:')) return $row + ['title' => 'TV', 'uri' => $input];
+                if ($input !== '' && $input !== 'NOT_IMPLEMENTED') $row['input_changed'] = true;
+            } catch (RuntimeException) {}
+            if ($position === null) return $row;
+        }
         if (str_starts_with($uri, 'x-sonos-htastream:')) return $row + ['title' => 'TV', 'uri' => $uri];
         // Sonos virtual line-in is shared by AirPlay and Spotify Connect.
         if (preg_match('~\Ax-sonos-vli:[^:]+:\d+,spotify(?:[:/?]|\z)~i', $uri)) {

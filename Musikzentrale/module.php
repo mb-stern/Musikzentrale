@@ -923,7 +923,8 @@ class Musikzentrale extends IPSModule
                 $status['state'] = $this->SonosPlaybackState($coordinator, $status['state']);
                 $status['state'] = $this->SonosStatusAfterAirPlayStop($coordinator, $members, $status);
                 if (!isset($status['volume']) && isset($last[$id]['volume'])) $status['volume'] = $last[$id]['volume'];
-                if ($status['state'] === 'paused' && ($last[$id]['group_id'] ?? '') === $coordinator) {
+                if (str_starts_with($status['uri'] ?? '', 'x-sonos-htastream:')) $status['tv_seen_at'] = microtime(true);
+                if ($status['state'] === 'paused' && empty($status['input_changed']) && empty($last[$id]['tv_seen_at']) && ($last[$id]['group_id'] ?? '') === $coordinator) {
                     $status += array_intersect_key($last[$id], array_fill_keys(self::PLAYBACK_METADATA, true));
                 }
             }
@@ -964,9 +965,26 @@ class Musikzentrale extends IPSModule
         } catch (RuntimeException) {
             $row += ['state' => 'unavailable', 'status_known' => false, 'stale' => false];
         }
+        if ($target['provider'] === 'sonos') {
+            $old = $last[$id] ?? [];
+            $now = microtime(true);
+            $uri = $row['uri'] ?? '';
+            if (($old['group_id'] ?? '') === $coordinator && ($old['members'] ?? []) === $members &&
+                ($old['tv_seen_at'] ?? 0) >= $now - 4 && str_starts_with($old['uri'] ?? '', 'x-sonos-htastream:') &&
+                in_array($old['state'], ['playing', 'buffering', 'paused'], true) &&
+                in_array($row['state'], ['playing', 'buffering', 'paused', 'unavailable'], true) &&
+                empty($row['input_changed']) && empty($row['title']) && empty($row['artist']) &&
+                ($uri === '' || $uri === 'NOT_IMPLEMENTED')) {
+                // A missed poll must never extend the time since the last confirmed TV input.
+                $volume = $row['volume'] ?? $old['volume'] ?? null;
+                $state = $row['state'] === 'unavailable' ? $old['state'] : $row['state'];
+                $row = ['volume' => $volume, 'state' => $state] + $old;
+            }
+            unset($row['input_changed']);
+        }
         $last[$id] = $row;
         if ($target['provider'] === 'sonos' && $row['status_known']) {
-            $fields = array_fill_keys(['state', ...self::PLAYBACK_METADATA], true);
+            $fields = array_fill_keys(['state', 'tv_seen_at', ...self::PLAYBACK_METADATA], true);
             $shared = array_intersect_key($row, $fields);
             foreach ($members as $member) {
                 if ($member === $id || !($last[$member]['status_known'] ?? false) ||
