@@ -68,6 +68,20 @@ final class MusicCatalog
                 'offset' => $offset, 'limit' => $limit + 1,
             ], '', '&', PHP_QUERY_RFC3986));
             $rows = array_values(array_filter($reply, static fn ($r) => is_array($r) && !empty($r['stationuuid'])));
+            // Reuse artwork across formats of the same station on the same site.
+            $icons = [];
+            $key = static fn ($r) => strtolower(trim(preg_replace(
+                '~\s*\((?:aac\+?|mp3|ogg|flac)\s*[\d ]*(?:kbps)?\)\s*$~i', '', $r['name'] ?? ''
+            )) . '|' . rtrim($r['homepage'] ?? '', '/'));
+            foreach ($rows as $r) {
+                if (!empty($r['homepage']) && MusicNetwork::mediaUrl(trim($r['favicon'] ?? '')) !== '') {
+                    $icons[$key($r)] = trim($r['favicon']);
+                }
+            }
+            foreach ($rows as &$r) {
+                if (empty($r['favicon'])) $r['favicon'] = $icons[$key($r)] ?? '';
+            }
+            unset($r);
             return [array_map(fn ($r) => $this->result($source, $kind, $r), array_slice($rows, 0, $limit)), count($reply) > $limit];
         }
         if (!isset(self::KINDS[$kind])) return [[], false];
@@ -138,10 +152,42 @@ final class MusicCatalog
         return $result;
     }
 
+    public function stationImages(string $id): array
+    {
+        $station = $this->radio('byuuid/' . self::catalogId($id, true))[0] ?? [];
+        if (($station['stationuuid'] ?? '') !== $id) return [];
+        $images = [MusicNetwork::mediaUrl(trim($station['favicon'] ?? ''))];
+        $home = MusicNetwork::mediaUrl(trim($station['homepage'] ?? ''));
+        if ($home !== '') {
+            $origin = parse_url($home, PHP_URL_SCHEME) . '://' . parse_url($home, PHP_URL_HOST);
+            // Many stations use versioned URLs, even for their website icon.
+            try {
+                $page = $this->network->publicArtwork($origin . '/');
+                if (str_starts_with(strtolower($page['content_type'] ?? ''), 'text/html')) {
+                    preg_match_all('~<link\b[^>]{1,2048}>~i', substr($page['body'], 0, 98304), $links);
+                    $icons = [];
+                    foreach ($links[0] as $link) {
+                        if (!preg_match('~\srel\s*=\s*["\']((?:shortcut )?icon|apple-touch-icon(?:-precomposed)?)["\']~i', $link, $rel)
+                            || !preg_match('~\shref\s*=\s*["\']([^"\']+)["\']~i', $link, $href)) continue;
+                        $url = html_entity_decode($href[1], ENT_QUOTES | ENT_HTML5, 'UTF-8');
+                        if (str_starts_with($url, '//')) $url = parse_url($home, PHP_URL_SCHEME) . ':' . $url;
+                        elseif (!str_contains($url, ':')) $url = $origin . '/' . ltrim($url, '/');
+                        if (MusicNetwork::mediaUrl($url) !== '') $icons[str_starts_with(strtolower($rel[1]), 'apple') ? 0 : 1] = $url;
+                    }
+                    ksort($icons);
+                    array_push($images, ...array_values($icons));
+                }
+            } catch (RuntimeException) {}
+            if (count($images) === 1) $images[] = $origin . '/apple-touch-icon.png';
+            $images[] = $origin . '/favicon.ico';
+        }
+        return array_filter($images);
+    }
+
     private function artwork(array $source, string $kind, array $row): string
     {
         if ($source['provider'] === 'radio') {
-            return MusicNetwork::mediaUrl((string) ($row['favicon'] ?? ''));
+            return MusicNetwork::mediaUrl((string) trim($row['favicon'] ?? ''));
         }
         if (!in_array($kind, ['album', 'track', 'playlist'], true)) return '';
         if ($source['provider'] === 'plex') {

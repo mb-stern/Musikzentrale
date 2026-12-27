@@ -1142,6 +1142,18 @@ class Musikzentrale extends IPSModule
             if (!empty($item['radio_text'])) {
                 $item['radio_text'] = self::DistinctRadioText($item);
             }
+            $station = trim($row['station'] ?? '');
+            $uri = preg_replace('~^x-rincon-mp3radio://~i', 'http://', $row['uri'] ?? '');
+            if (empty($row['cover_url']) && ($station !== '' || $uri !== '')) {
+                foreach ($this->Attribute('RecentPlayback') + $this->Attribute('Favorites') as $entry) {
+                    if (($entry['kind'] ?? '') !== 'station') continue;
+                    $sameStream = $uri !== '' && ($entry['stream_hash'] ?? '') === hash('sha256', $uri);
+                    if (!$sameStream && ($station === '' || strcasecmp($entry['title'], $station) !== 0)) continue;
+                    $art = $this->CatalogArtwork([$entry], ['radio' => MusicCatalog::RADIO]);
+                    if (isset($art[0]['cover'])) $item['cover'] = $art[0]['cover'];
+                    break;
+                }
+            }
             if (($row['cover_url'] ?? '') !== '') {
                 $label = ($row['album'] ?? '') ?: (($row['title'] ?? '') ?: ($row['station'] ?? ''));
                 $ref = hash('sha256', $id . '|' . $row['cover_url'] . '|' . $label);
@@ -1160,11 +1172,12 @@ class Musikzentrale extends IPSModule
         foreach ($items as &$item) {
             $source = $item['source_id'];
             $url = $item['browse_art'] ?? '';
-            unset($item['browse_art']);
-            if ($url === '' || !isset($sources[$source])) continue;
-            $reference = hash('sha256', 'catalog|' . $source . '|' . $url);
+            unset($item['browse_art'], $item['stream_hash']);
+            $stationId = $source === 'radio' && ($item['kind'] ?? '') === 'station' ? ($item['id'] ?? '') : '';
+            if (($url === '' && $stationId === '') || !isset($sources[$source])) continue;
+            $reference = hash('sha256', 'catalog|' . $source . '|' . ($url ?: $stationId));
             unset($references[$reference]);
-            $references[$reference] = ['source' => $source, 'url' => $url];
+            $references[$reference] = ['source' => $source, 'url' => $url, 'station_id' => $stationId];
             $item['cover'] = $reference;
         }
         unset($item);
@@ -1181,7 +1194,32 @@ class Musikzentrale extends IPSModule
             $cached = $this->CachedCatalogArtwork($reference);
             if ($cached !== '') return $cached;
             $url = $catalog['url'];
-            if ($source['provider'] !== 'radio' && MusicNetwork::sameOrigin($url, $source['url'])) {
+            if ($source['provider'] === 'radio') {
+                $failed = $this->BufferArray('MissingStationArt');
+                if (($failed[$reference] ?? 0) > time()) return '';
+                $network = $this->Network();
+                $urls = [$url];
+                for ($attempt = 0; $attempt < 2; ++$attempt) {
+                    foreach ($urls as $candidate) {
+                        if ($candidate === '') continue;
+                        try {
+                            $image = self::ImageData($network->publicArtwork($candidate), true);
+                            if ($image !== '') {
+                                $this->SaveCatalogArtwork($reference, $image);
+                                return $image;
+                            }
+                        } catch (RuntimeException) {}
+                    }
+                    if ($attempt || empty($catalog['station_id'])) break;
+                    try {
+                        $urls = array_diff((new MusicCatalog($network))->stationImages($catalog['station_id']), [$url]);
+                    } catch (RuntimeException) { break; }
+                }
+                $failed[$reference] = time() + 600;
+                $this->StoreBuffer('MissingStationArt', array_slice($failed, -256, null, true));
+                return '';
+            }
+            if (MusicNetwork::sameOrigin($url, $source['url'])) {
                 $headers = $source['provider'] === 'plex' && !empty($source['token']) ? ['X-Plex-Token: ' . $source['token']] : [];
                 $reply = $this->Network()->request($url, null, $headers, $source, 1500, 393216);
             } else {
@@ -1266,6 +1304,7 @@ class Musikzentrale extends IPSModule
     {
         $entry = array_intersect_key($item, array_fill_keys(['source_id', 'source_name', 'kind', 'id',
             'title', 'artist', 'album', 'browse_art'], true));
+        if ($kind === 'station' && !empty($item['url'])) $entry['stream_hash'] = hash('sha256', $item['url']);
         if ($kind === 'album' && !empty($entry['album'])) {
             $entry['kind'] = 'album';
             $entry['id'] = $id;

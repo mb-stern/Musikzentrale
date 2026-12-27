@@ -109,12 +109,9 @@
   .result-main { display: flex; align-items: center; gap: .55rem; min-width: 0; }
   .result-main > div { min-width: 0; }
   .result-cover { width: 2.6rem; height: 2.6rem; flex: none; object-fit: contain; border-radius: .3rem; }
-  .cover-rail { display: grid; grid-auto-flow: column; grid-auto-columns: clamp(5.5rem, 24%, 8rem);
+  .cover-rail { display: grid; grid-auto-flow: column; grid-auto-columns: var(--cover-size, clamp(88px, min(24vw, 16vh), 128px));
     gap: .55rem; overflow-x: auto; padding: .2rem .15rem .45rem; margin: 0;
     list-style: none; scroll-snap-type: x proximity; }
-  @media (pointer: fine) {
-    .cover-rail { overflow-y: hidden; }
-  }
   .recent-card { position: relative; min-width: 0; scroll-snap-align: start; }
   .recent-open { display: block; width: 100%; text-align: start; padding: 0;
     border: 0; background: transparent; }
@@ -169,6 +166,60 @@
     color: var(--tile-text); background: var(--tile-surface); box-shadow: 0 .2rem .8rem #0004; }
   #playError:empty { display: none; }
   [hidden] { display: none !important; }
+  #music, #musicSearch, #music section, #music details, #search > * { min-width: 0; }
+  #musicSearch { container-type: inline-size; }
+  #musicSearch > section:last-child, #music > section { margin-bottom: 0; }
+  #search { flex-wrap: nowrap; }
+  #kind { max-width: 35%; }
+  #system { max-width: 100%; }
+  .cover-rail { scrollbar-width: none; overflow-y: hidden; padding: 2px; }
+  .cover-rail::-webkit-scrollbar { display: none; }
+  .recent-card { padding: 0; border: 0; }
+  .recent-art { width: 100%; }
+  .rail-heading { display: flex; align-items: center; gap: .3rem; margin-bottom: .25rem; }
+  .rail-heading h3 { margin: 0 auto 0 0; }
+  .rail-heading button { padding: 0; width: 1.85rem; height: 1.75rem; font-size: 1.25rem; line-height: 1; }
+  @media (pointer: coarse) {
+    .rail-heading button { display: none; }
+  }
+  @media (max-height: 700px), (max-width: 460px) {
+    main:not(.playback-open) { padding: .2rem 0 0; }
+    #music :is(details, section, form, .row, .room, h3) { margin-block: 0 .3rem; }
+    #music .rail-heading h3 { margin-block: 0; }
+    #music details { padding: .35rem; }
+    #music .room { padding: .35rem; }
+    #music h3 { font-size: 1rem; }
+    #outputs > li:not(.room) { padding-block: .15rem; }
+  }
+  @media (min-width: 800px) {
+    #music:has(#outputs .room) { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+      gap: 1rem; align-items: start; }
+  }
+  @container (min-width: 480px) {
+    #sourcePanel:not([open]), #targetPanel:not([open]) { display: inline-block; width: calc(50% - .2rem); vertical-align: top; }
+  }
+  @media (max-height: 610px) and (pointer: fine) {
+    #music { font-size: .875rem; }
+    #music .row, #music .room-volume { margin-block: .2rem; }
+    #music details { padding: .25rem .4rem; }
+    #music button:not(.cover-action, .recent-open), #query, #kind { padding-block: .22rem; }
+    .recent-title { margin-top: .1rem; }
+  }
+  @media (max-height: 735px) {
+    @container (min-width: 284px) {
+      #recentPanel:not([hidden]):has(~ #favoritesPanel:not([hidden])):has(~ #resultsPanel[hidden]),
+      #recentPanel:not([hidden]) ~ #resultsPanel[hidden] ~ #favoritesPanel {
+        display: inline-block; width: calc(50% - .35rem); vertical-align: top;
+      }
+      .rail-heading { gap: .1rem; flex-wrap: wrap; }
+      .rail-heading button { width: 1.5rem; flex-shrink: 0; }
+    }
+  }
+  @container (max-width: 310px) {
+    #search { flex-wrap: wrap; }
+    #query { flex-basis: 100%; }
+    #kind { max-width: none; flex: 1; }
+  }
 </style>
 </head>
 <body>
@@ -834,7 +885,7 @@ async function loadCover(confirmedPlayback = false) {
     coverLoading = true;
     try {
         const reply = await send('cover', {ref});
-        if (typeof reply.image !== 'string' || !/^data:image\/(jpeg|png|gif|webp);base64,[A-Za-z0-9+/=]+$/.test(reply.image)) {
+        if (!validArtwork(reply.image)) {
             throw new Error('Cover noch nicht verfügbar.');
         }
         if (covers.size >= 16) covers.delete(covers.keys().next().value);
@@ -1209,7 +1260,54 @@ async function loadCatalogArtwork() {
     }
 }
 
+const rails = [];
+let layoutFrame = 0;
+function fitRails() {
+    cancelAnimationFrame(layoutFrame);
+    layoutFrame = requestAnimationFrame(() => {
+        const visible = rails.filter(r => r.list.clientWidth);
+        if (!visible.length) return;
+        const top = node => node.getBoundingClientRect().top + window.scrollY;
+        const rows = new Set(visible.map(r => Math.round(top(r.list.parentElement)))).size;
+        const room = innerHeight - Math.min(...visible.map(r => top(r.list.parentElement))) - 22;
+        const size = Math.floor(Math.max(88, Math.min(128, room / rows - 82,
+            ...visible.map(r => r.list.clientWidth / (r.list.clientWidth < 260 ? 2 : 3) - 6))));
+        el('musicSearch').style.setProperty('--cover-size', size + 'px');
+        rails.forEach(r => r.update());
+    });
+}
+const railObserver = new ResizeObserver(fitRails);
+for (const id of ['outputs', 'sourcePanel', 'targetPanel', 'search', 'notice', 'resultsPanel', 'favoritesEmpty']) {
+    railObserver.observe(el(id));
+}
+for (const id of ['recentItems', 'favoriteItems']) {
+    const list = el(id), heading = list.parentElement.querySelector('h3');
+    const bar = document.createElement('div');
+    bar.className = 'rail-heading';
+    heading.before(bar);
+    bar.append(heading);
+    const arrows = [-1, 1].map(dir => {
+        const arrow = button(dir < 0 ? '‹' : '›', () => list.scrollBy({left: dir * list.clientWidth, behavior: 'smooth'}));
+        arrow.setAttribute('aria-label', heading.textContent + (dir < 0 ? ' zurück' : ' weiter'));
+        arrow.setAttribute('aria-controls', id);
+        arrow.hidden = true;
+        bar.append(arrow);
+        return arrow;
+    });
+    const update = () => {
+        const end = list.scrollWidth - list.clientWidth;
+        arrows.forEach(a => a.hidden = end <= 1);
+        arrows[0].disabled = list.scrollLeft < 1;
+        arrows[1].disabled = list.scrollLeft >= end - 1;
+    };
+    list.addEventListener('scroll', update, {passive: true});
+    rails.push({list, update});
+    railObserver.observe(list);
+}
+window.addEventListener('resize', fitRails);
+
 function renderCoverRail(list, items, fromRail) {
+    fitRails();
     forgetCatalogImages(list);
     list.replaceChildren();
     for (const item of items) {

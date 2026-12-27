@@ -2,6 +2,8 @@
 
 Mit der Musikzentrale für IP-Symcon spielst du **lokale Musik aus Lyrion Music Server (LMS) und Plex** sowie **Webradio über Radio Browser**. Suche, Albumcover, Favoriten, zuletzt gehörte Musik und die Auswahl der Lautsprecher stehen direkt in der Kachel zur Verfügung. Die Musikzentrale arbeitet eigenständig ohne ESP und ohne OpenAI-Konto.
 
+Die Kachel passt die Cover an Breite und Höhe an. Die Reihen lassen sich per Wischen oder mit den Pfeilen durchblättern. Bei Webradio verwendet sie das Senderbild aus Radio Browser und ersatzweise ein verfügbares App- oder Website-Symbol der Senderhomepage.
+
 ## Unterstützte Geräte
 
 | Ausgabe | Geräte und Funktionen |
