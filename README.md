@@ -1,6 +1,8 @@
 # Musikzentrale
 
-Mit der Musikzentrale für IP-Symcon spielst du **lokale Musik aus Lyrion Music Server (LMS) und Plex** sowie **Webradio über Radio Browser**. Suche, Albumcover, Favoriten, zuletzt gehörte Musik und die Auswahl der Lautsprecher stehen direkt in der Kachel zur Verfügung. Die Musikzentrale arbeitet eigenständig ohne ESP und ohne OpenAI-Konto.
+Mit der Musikzentrale für IP-Symcon spielst du **lokale Musik aus Lyrion Music Server (LMS) und Plex** sowie **Webradio über Radio Browser**. Suche, Albumcover, Favoriten, zuletzt gehörte Musik und die Auswahl der Lautsprecher stehen direkt in der Kachel zur Verfügung. Die Kachel funktioniert ohne ESP und ohne OpenAI-Konto.
+
+Für die **optionale Sprachsteuerung** kannst du den [ESP-Sprachassistenten](https://github.com/mb-stern/ESP-Sprachassistent/tree/development) anbinden. So kannst du zum Beispiel sagen «Hey Symcon, spiele Radio SRF 1 auf Sonos Büro».
 
 Die Kachel passt die Cover an Breite und Höhe an. Die Reihen lassen sich per Wischen oder mit den Pfeilen durchblättern. Bei Webradio verwendet sie das Senderbild aus Radio Browser und ersatzweise ein verfügbares App- oder Website-Symbol der Senderhomepage.
 
@@ -15,7 +17,7 @@ Die Kachel passt die Cover an Breite und Höhe an. Die Reihen lassen sich per Wi
 
 ## Installation
 
-In **Kern-Instanzen → Modules** die Adresse https://github.com/mb-stern/Musikzentrale.git hinzufügen und den Zweig **development** wählen. Für Sprachbefehle kannst du im optionalen [ESP-Sprachassistenten](https://github.com/mb-stern/ESP-Sprachassistent/tree/development) die Musikzentrale auswählen.
+In **Kern-Instanzen → Modules** die Adresse https://github.com/mb-stern/Musikzentrale.git hinzufügen und den Zweig **development** wählen.
 
 ## Wechsel von Musik und Sprache
 
@@ -62,7 +64,17 @@ Bei Musik aus LMS und Plex sendet die Musikzentrale das Albumcover aus der Musik
 
 Für Symcon-Skripte stehen `MUSIKZENTRALE_PlayRadio($InstanzID)` und `MUSIKZENTRALE_ControlPlayback($InstanzID, 'stop')` zur Verfügung. Weitere Steuerbefehle sind `pause`, `resume`, `previous` und `next`.
 
-## Diagnose der Sprachsteuerung
+## Optionale Sprachsteuerung mit dem ESP-Sprachassistenten
+
+1. Richte die Musikquellen und Wiedergabegeräte in der Musikzentrale ein. Prüfe in der Kachel, ob die Wiedergabe auf dem gewünschten Lautsprecher funktioniert.
+2. Installiere den [ESP-Sprachassistenten](https://github.com/mb-stern/ESP-Sprachassistent/blob/development/README.md) als separates Symcon-Modul. Kopple den ESP mit Symcon und hinterlege den OpenAI-API-Schlüssel für die Sprachgespräche in der ESP-Instanz.
+3. Öffne in der ESP-Instanz **Musikzentrale (optional)**. Wähle **Automatisch** oder die angezeigte Musikzentrale und übernimm die Änderung. Wiederhole diesen Schritt für jeden ESP, der Musik steuern soll.
+
+Mehrere ESPs können dieselbe Musikzentrale und ihre freigegebenen Lautsprecher nutzen. Im Sprachbefehl kannst du das Wiedergabegerät beim Namen nennen. Wo der Assistent selbst antwortet, legst du für jeden ESP getrennt unter **Sprachantwort ausgeben auf** fest.
+
+Mit **Keine** trennst du den jeweiligen ESP von der Musikzentrale. Die Musikkachel bleibt unabhängig davon bedienbar.
+
+### Diagnose der Sprachsteuerung
 
 Im Debug-Fenster der Musikzentrale zeigt «ESP-Musik» den aufgerufenen Musikbefehl, seine Laufzeit und bei der Suche die Trefferzahl. Fehlgeschlagene Anfragen werden als Warnung in Symcon protokolliert.
 
