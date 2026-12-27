@@ -186,6 +186,7 @@ class MusicNetwork
         $address = match ($service) {
             'AVTransport' => $target['av'] ?? '',
             'RenderingControl' => $target['render'] ?? '',
+            'ContentDirectory' => $target['url'] . '/MediaServer/ContentDirectory/Control',
             'ZoneGroupTopology' => $target['url'] . '/ZoneGroupTopology/Control',
         };
         if ($address === '' || self::localResource($target['url'], $address) !== $address) {

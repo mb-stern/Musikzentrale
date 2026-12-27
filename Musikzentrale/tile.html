@@ -221,6 +221,40 @@
     #query { flex-basis: 100%; }
     #kind { max-width: none; flex: 1; }
   }
+  .timeline { display:flex; gap:.45rem; align-items:center; font-size:.78rem;
+    font-variant-numeric:tabular-nums; margin:.25rem 0 .4rem; }
+  .timeline progress { flex:1; width:0; height:.6rem; accent-color:var(--tile-accent); }
+  .queue-list { list-style:none; margin:0; padding:0; max-height:min(32vh,18rem); overflow:auto; }
+  .queue-list li { display:flex; align-items:center; gap:.5rem; padding:.35rem; font-size:.86rem; }
+  .queue-list li[aria-current] { background:color-mix(in srgb,var(--tile-accent) 18%,transparent);
+    box-shadow:inset 3px 0 var(--tile-accent); font-weight:600; }
+  .queue-list span:nth-child(2) { flex:1; min-width:0; }
+  .queue-list small { font-weight:400; opacity:.85; }
+  .queue-list span:last-child { font-variant-numeric:tabular-nums; }
+  .queue-nav { display:flex; align-items:center; justify-content:space-between; gap:.25rem; font-size:.85rem; }
+  .queue-nav button { min-width:2.5rem; }
+  .queue summary { font-size:.9rem; }
+  @media (max-height:600px) and (pointer:fine) {
+    @container (min-width:360px) {
+      #sourcePanel:not([open]), #targetPanel:not([open]) {
+        display:inline-block; vertical-align:top; width:calc(50% - .2rem);
+      }
+      #musicSearch > details:not([open]) > summary {
+        white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+      }
+    }
+    #music .room:has(.timeline) .room-volume { margin:0; gap:0; }
+    #music .room:has(.timeline) > .row { margin-bottom:0; }
+    #music .room:has(.timeline) { padding-block:.2rem; }
+  }
+  @media (max-width:340px) {
+    body { padding-bottom:.35rem; }
+  }
+  @media (max-height:560px) {
+    #music .room:has(.timeline) .playing { --now-size:48px; }
+    #music .room:has(.timeline) > details { padding-block:.2rem; }
+    #music .room:has(.timeline) > .timeline { margin-block:.1rem; }
+  }
 </style>
 </head>
 <body>
@@ -775,7 +809,152 @@ function appendPlaybackGroup(card, item, members, outputs) {
     appendRoomControls(card, item, {showVolume: item.group_size === 1, transportDisabled: !enabled, expected});
 }
 
+const queueViews = new Map();
+const clocks = new Map();
+function clockText(seconds) {
+    const value = Math.floor(Math.max(0, seconds));
+    const pair = n => String(n).padStart(2, '0');
+    return (value >= 3600 ? Math.floor(value / 3600) + ':' : '') +
+        (value >= 3600 ? pair(Math.floor(value / 60) % 60) : Math.floor(value / 60)) + ':' + pair(value % 60);
+}
+
+function tickClocks() {
+    for (const line of document.querySelectorAll('.timeline')) {
+        const c = clocks.get(line.dataset.player);
+        if (!c) continue;
+        const elapsed = c.running ? Math.min(10, (performance.now() - c.at) / 1000) : 0;
+        const value = Math.min(c.total, c.seconds + elapsed);
+        line.firstChild.textContent = clockText(value);
+        line.querySelector('progress').value = value;
+    }
+}
+setInterval(tickClocks, 1000);
+
+function updateClocks(outputs) {
+    for (const item of outputs) {
+        const id = item.target_id;
+        if (!(item.duration > 0) || item.station || !isOngoing(item)) {
+            clocks.delete(id);
+            continue;
+        }
+        const sample = JSON.stringify([item.position_at, item.position, item.state, item.title, item.duration, item.queue_index]);
+        if (clocks.get(id)?.sample === sample) continue;
+        clocks.set(id, {sample, running:item.state === 'playing', total:item.duration,
+            seconds:Math.max(0, Number(item.position) || 0), at:performance.now()});
+    }
+    tickClocks();
+}
+
+async function loadQueue(view, offset) {
+    const request = ++view.request;
+    const body = view.body;
+    if (!body.childElementCount) body.textContent = 'Titel werden geladen …';
+    try {
+        const page = await send('queue', {target_id:view.id, offset});
+        if (view.request !== request || !view.open || !body.isConnected) return;
+        if (!page.items.length) {
+            if (offset > 0) return loadQueue(view, 0);
+            body.textContent = 'Keine Wiedergabeliste vom Gerät verfügbar.';
+            return;
+        }
+        const signature = JSON.stringify(page);
+        if (signature === view.signature && body.querySelector('ol')) return;
+        view.signature = signature;
+        const list = document.createElement('ol');
+        list.className = 'queue-list';
+        for (const [i, entry] of page.items.entries()) {
+            const index = page.offset + i;
+            const row = document.createElement('li');
+            const number = document.createElement('span');
+            const label = document.createElement('span');
+            const time = document.createElement('span');
+            number.textContent = String(index + 1);
+            label.textContent = entry.title || 'Unbekannter Titel';
+            if (entry.artist) {
+                const artist = document.createElement('small');
+                artist.textContent = entry.artist;
+                label.append(artist);
+            }
+            if (entry.duration > 0) time.textContent = clockText(entry.duration);
+            if (index === view.index) row.setAttribute('aria-current', 'true');
+            row.append(number, label, time);
+            list.append(row);
+        }
+        const nav = document.createElement('div');
+        nav.className = 'queue-nav';
+        const prev = button('‹', () => loadQueue(view, Math.max(0, page.offset - 20)));
+        const next = button('›', () => loadQueue(view, page.offset + page.items.length));
+        prev.setAttribute('aria-label', 'Vorherige Titel');
+        next.setAttribute('aria-label', 'Weitere Titel');
+        prev.disabled = page.offset === 0;
+        next.disabled = page.offset + page.items.length >= page.total;
+        nav.append(prev, (page.offset + 1) + '–' + (page.offset + page.items.length) + ' von ' + page.total, next);
+        nav.hidden = prev.disabled && next.disabled;
+        view.summary.textContent = 'Wiedergabeliste · ' + (view.index + 1) + ' von ' + page.total;
+        const old = body.querySelector('ol');
+        const scroll = old && view.offset === page.offset ? old.scrollTop : null;
+        view.offset = page.offset;
+        body.replaceChildren(list, nav);
+        const current = list.querySelector('[aria-current]');
+        if (scroll !== null) list.scrollTop = scroll;
+        else if (current) list.scrollTop = current.getBoundingClientRect().top - list.getBoundingClientRect().top - list.clientHeight / 3;
+    } catch (error) {
+        if (view.request === request) body.textContent = error.message || 'Wiedergabeliste nicht verfügbar.';
+    }
+}
+
+// An external app can edit the queue without changing the current track.
+setInterval(() => {
+    if (document.hidden || cardBusy || touchInProgress()) return;
+    for (const view of queueViews.values()) {
+        if (view.open && view.panel.isConnected && view.body.querySelector('ol')) void loadQueue(view, view.offset);
+    }
+}, 15000);
+
+function appendTimeline(card, item) {
+    const id = item.target_id;
+    const clock = clocks.get(id);
+    if (clock) {
+        const line = document.createElement('div');
+        line.className = 'timeline';
+        line.dataset.player = id;
+        const bar = document.createElement('progress');
+        bar.setAttribute('aria-label', 'Titelfortschritt');
+        bar.max = clock.total;
+        bar.value = clock.seconds;
+        const elapsed = document.createElement('span');
+        elapsed.textContent = clockText(clock.seconds);
+        line.append(elapsed, bar, clockText(clock.total));
+        card.append(line);
+    }
+    if (!isOngoing(item) || item.station || !(item.queue_available || item.queue_count > 0)) {
+        queueViews.delete(id);
+        return;
+    }
+    const key = JSON.stringify([item.title, item.artist, item.queue_index, item.queue_count, item.queue_revision, item.playback_source]);
+    let view = queueViews.get(id);
+    if (!view || view.key !== key) {
+        const panel = document.createElement('details');
+        panel.className = 'queue';
+        const summary = document.createElement('summary');
+        const body = document.createElement('div');
+        const index = item.queue_index || 0;
+        summary.textContent = 'Wiedergabeliste · ' + (item.queue_count ? (index + 1) + ' von ' + item.queue_count : 'Titel ' + (index + 1));
+        panel.append(summary, body);
+        panel.open = !!view?.open;
+        view = {id, key, index, panel, summary, body, request:0, open:panel.open, offset: Math.floor(index / 20) * 20};
+        queueViews.set(id, view);
+        panel.addEventListener('toggle', () => {
+            view.open = panel.open;
+            if (view.open) void loadQueue(view, view.offset);
+            else ++view.request;
+        });
+    }
+    card.append(view.panel);
+}
+
 function appendPlaybackControls(card, item, members, outputs) {
+    appendTimeline(card, item);
     if (item.group_id && item.group_size && (isOngoing(item) || members.length > 1)) {
         appendPlaybackGroup(card, item, members, outputs);
     } else if (canControl(item)) appendRoomControls(card, item);
@@ -811,6 +990,11 @@ function renderPlaybackDetail(item, cover, members, outputs) {
 
 function renderOutputs(outputs, force = false) {
     if (!force && (cardBusy || touchInProgress() || Date.now() < sliderEditingUntil)) return;
+    updateClocks(outputs);
+    for (const id of queueViews.keys()) {
+        if (!outputs.some(o => o.target_id === id && isOngoing(o))) queueViews.delete(id);
+    }
+    const stable = outputs.map(({position, position_at, ...rest}) => rest);
     const groups = playbackGroups(outputs);
     if (playbackDetail) {
         const members = groups.find(group => group.some(room => room.target_id === playbackDetail.targetId)) || [];
@@ -818,7 +1002,7 @@ function renderOutputs(outputs, force = false) {
         const currentCover = item && coverFor(item);
         if (currentCover) playbackDetail.cover = currentCover;
         const cover = currentCover || (!item || ['stopped', 'unavailable'].includes(item.state) ? playbackDetail.cover : '');
-        const signature = JSON.stringify([playbackDetail.targetId, outputs, !!cover]);
+        const signature = JSON.stringify([playbackDetail.targetId, stable, !!cover]);
         if (force || signature !== outputSignature) {
             outputSignature = signature;
             renderPlaybackDetail(item, cover, members, outputs);
@@ -826,7 +1010,7 @@ function renderOutputs(outputs, force = false) {
         return;
     }
     const list = el('outputs');
-    const signature = JSON.stringify(outputs.map(item => [item, covers.has(item.cover)]));
+    const signature = JSON.stringify(stable.map(item => [item, covers.has(item.cover)]));
     if (!force && signature === outputSignature) return;
     outputSignature = signature;
     list.replaceChildren();
@@ -1266,6 +1450,7 @@ let layoutFrame = 0;
 function fitRails() {
     cancelAnimationFrame(layoutFrame);
     layoutFrame = requestAnimationFrame(() => {
+        for (const id of ['sourceSummary', 'targetSummary']) el(id).title = el(id).textContent;
         const visible = rails.filter(r => r.list.clientWidth);
         if (!visible.length) return;
         const top = node => node.getBoundingClientRect().top + window.scrollY;

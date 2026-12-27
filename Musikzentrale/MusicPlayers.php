@@ -128,6 +128,44 @@ final class MusicPlayers
         };
     }
 
+    private static function seconds(string $clock): int
+    {
+        if (!preg_match('/^(\d+):([0-5]\d):([0-5]\d)(?:\.\d+)?$/', $clock, $parts)) return 0;
+        return (int) $parts[1] * 3600 + (int) $parts[2] * 60 + (int) $parts[3];
+    }
+
+    public function queuePage(array $target, array $server, int $offset, int $limit): array
+    {
+        if ($target['provider'] === 'lms') {
+            $reply = $this->net->lms($server, $target['uid'], ['status', $offset, $limit, 'tags:ald'], 1500);
+            return ['total' => (int) ($reply['playlist_tracks'] ?? 0), 'items' => $reply['playlist_loop'] ?? []];
+        }
+        $media = $this->net->soap($target, 'AVTransport', 'GetMediaInfo', ['InstanceID' => 0], 800);
+        if (!str_starts_with(MusicNetwork::node($media, 'CurrentURI'), 'x-rincon-queue:')) {
+            return ['total' => 0, 'items' => []];
+        }
+        $page = $this->net->soap($target, 'ContentDirectory', 'Browse', [
+            'ObjectID' => 'Q:0', 'BrowseFlag' => 'BrowseDirectChildren', 'Filter' => '*',
+            'StartingIndex' => $offset, 'RequestedCount' => $limit, 'SortCriteria' => '',
+        ]);
+        $rows = [];
+        $result = MusicNetwork::node($page, 'Result');
+        if ($result !== '') {
+            $xml = MusicNetwork::xml($result);
+            foreach ($xml->xpath('//*[local-name()="item"]') ?: [] as $node) {
+                $entry = [];
+                foreach (['title' => 'title', 'artist' => 'creator', 'album' => 'album'] as $key => $tag) {
+                    $entry[$key] = (string) ($node->xpath('./*[local-name()="' . $tag . '"]')[0] ?? '');
+                }
+                if ($entry['artist'] === '') $entry['artist'] = (string) ($node->xpath('./*[local-name()="artist"]')[0] ?? '');
+                $resource = $node->xpath('./*[local-name()="res"]')[0] ?? null;
+                $entry['duration'] = self::seconds((string) ($resource['duration'] ?? ''));
+                $rows[] = $entry;
+            }
+        }
+        return ['total' => (int) MusicNetwork::node($page, 'TotalMatches'), 'items' => $rows];
+    }
+
     public function status(array $target, array $source, array $reader, bool $metadata = true, array $previous = []): array
     {
         if ($target['provider'] === 'lms') {
@@ -148,6 +186,10 @@ final class MusicPlayers
                 }
             }
             return [
+                'position' => (float) ($status['time'] ?? 0), 'duration' => (float) ($status['duration'] ?? $track['duration'] ?? 0),
+                'queue_index' => (int) ($status['playlist_cur_index'] ?? 0),
+                'queue_count' => (int) ($status['playlist_tracks'] ?? 0),
+                'queue_revision' => (string) ($status['playlist_timestamp'] ?? ''),
                 'state' => !empty($status['waitingToPlay']) ? 'buffering' : self::state((string) ($status['mode'] ?? '')),
                 'title' => (string) ($track['title'] ?? $status['current_title'] ?? ''),
                 'artist' => (string) ($track['artist'] ?? ''), 'album' => (string) ($track['album'] ?? ''),
@@ -222,6 +264,10 @@ final class MusicPlayers
             ];
         }
         return $row + [
+            'position' => self::seconds(MusicNetwork::node($position, 'RelTime')),
+            'duration' => self::seconds(MusicNetwork::node($position, 'TrackDuration')),
+            'queue_index' => max(0, (int) MusicNetwork::node($position, 'Track') - 1),
+            'queue_available' => empty($row['playback_source']) && (int) MusicNetwork::node($position, 'Track') > 0,
             'title' => $track['title'], 'album' => $track['album'], 'artist' => $track['artist'], 'uri' => $uri,
             'cover_url' => $track['cover'],
             'cover_base' => $reader['url'],

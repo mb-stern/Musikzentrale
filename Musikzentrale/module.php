@@ -18,7 +18,8 @@ class Musikzentrale extends IPSModule
     private const KINDS = ['artist', 'album', 'track', 'station', 'playlist'];
     private const FAVORITE_KINDS = ['album', 'station', 'playlist'];
     private const COMMANDS = ['start', 'pause', 'stop', 'previous', 'next'];
-    private const PLAYBACK_METADATA = ['title', 'album', 'artist', 'station', 'radio_text', 'uri', 'cover_url', 'playback_source'];
+    private const TIMELINE = ['position', 'duration', 'position_at', 'queue_index', 'queue_count', 'queue_revision', 'queue_available'];
+    private const PLAYBACK_METADATA = [...self::TIMELINE, 'title', 'album', 'artist', 'station', 'radio_text', 'uri', 'cover_url', 'playback_source'];
     private ?MusicNetwork $network = null;
 
     public function Create()
@@ -677,18 +678,38 @@ class Musikzentrale extends IPSModule
         $this->SonosGroups($this->Players());
         $targets = array_filter($this->Players(), static fn ($row) => $row['allowed']);
         if ($targets !== []) {
+            // Refresh a changed/playing room first. Reserve rotation slots for idle players
+            // so that playback launched by another app is still discovered.
             $ids = array_keys($targets);
-            $priority = array_values(array_intersect($this->BufferArray('PlaybackRefresh'), $ids));
-            if ($priority) {
-                $id = array_shift($priority);
-                $this->StoreBuffer('PlaybackRefresh', $priority);
-            } else {
-                $step = (int) $this->GetBuffer('StatusStep') % count($ids);
-                $this->SetBuffer('StatusStep', (string) ($step + 1));
-                $id = $ids[$step];
+            $snapshot = $this->Snapshot();
+            $pending = array_values(array_intersect($this->BufferArray('PlaybackRefresh'), $ids));
+            $active = array_values(array_filter($ids, static function ($id) use ($snapshot) {
+                $row = $snapshot[$id] ?? [];
+                return in_array($row['state'] ?? '', ['playing', 'buffering'], true)
+                    && (empty($row['group_id']) || $row['group_id'] === $id);
+            }));
+            $step = (int) $this->GetBuffer('StatusStep');
+            $turn = (int) $this->GetBuffer('ActiveStep');
+            $first = $pending[0] ?? ($active ? $active[$turn % count($active)] : null);
+            $deadline = microtime(true) + 0.45;
+            $done = [];
+            if ($first !== null) {
+                $this->ReadPlayer($targets[$first], $targets);
+                $this->AdvanceBose($first);
+                $done[] = $first;
+                if (!$pending) $this->SetBuffer('ActiveStep', (string) (($turn + 1) % count($active)));
             }
-            $this->ReadPlayer($targets[$id], $targets);
-            $this->AdvanceBose($id);
+            for ($n = 0; $n < count($ids) && count($done) < 3; ++$n) {
+                if (microtime(true) >= $deadline && count($done) >= 2) break;
+                $id = $ids[$step % count($ids)];
+                $step = ($step + 1) % count($ids);
+                if ($id === $first) continue;
+                $this->ReadPlayer($targets[$id], $targets);
+                $this->AdvanceBose($id);
+                $done[] = $id;
+            }
+            $this->SetBuffer('StatusStep', (string) $step);
+            if ($pending) $this->StoreBuffer('PlaybackRefresh', array_values(array_diff($this->BufferArray('PlaybackRefresh'), $done)));
             $this->RefreshSonosGroupSnapshots($targets);
         }
         if ($before !== $this->Attribute('SonosSatellites')) {
@@ -918,16 +939,20 @@ class Musikzentrale extends IPSModule
                 )));
                 $coordinator = MusicPlayers::id('lms', $target['url'] . '|' . $master);
             }
-            if ($target['provider'] === 'bose' && ($status['cover_url'] ?? '') === '') {
+            if ($target['provider'] === 'bose') {
                 $queue = $this->BufferArray('QueueBose')[$id] ?? [];
                 $item = $queue['items'][$queue['index'] ?? 0] ?? [];
                 if ($item && $this->BoseOwns($item, $status)) {
-                    $status['cover_url'] = $item['cover_url'] ?? '';
+                    $status['queue_index'] = $queue['index'];
+                    $status['queue_count'] = count($queue['items']);
+                    if (empty($status['duration'])) $status['duration'] = $item['duration'] ?? 0;
+                    if (empty($status['cover_url'])) $status['cover_url'] = $item['cover_url'] ?? '';
                     $status['title'] = $item['title'];
                     $status['artist'] = $item['artist'];
                     $status['album'] = $item['album'];
                 }
             }
+            if (!empty($status['duration']) && isset($status['position'])) $status['position_at'] = time();
             $allowedGroup = $members !== [] && count(array_diff($members, array_keys(array_filter($targets, static fn ($t) => $t['allowed'])))) === 0;
             $row += $status + [
                 'status_known' => $status['state'] !== 'unavailable', 'stale' => false,
@@ -1120,7 +1145,7 @@ class Musikzentrale extends IPSModule
             $stream = $snapshot[$sender];
             $metadata = array_fill_keys(self::PLAYBACK_METADATA, true);
             if (($row['playback_source'] ?? '') !== 'airplay') $row = array_diff_key($row, $metadata);
-            $row = array_filter(array_intersect_key($stream, $metadata), static fn ($value) => is_string($value) && $value !== '') + $row;
+            $row = array_filter(array_intersect_key($stream, $metadata), static fn ($value) => $value !== '' && $value !== null) + array_diff_key($row, array_flip(self::TIMELINE));
             if (($stream['cover_url'] ?? '') !== '') $row['cover_target'] = $sender;
             $row['state'] = $stream['state'] === 'buffering' && $row['state'] === 'playing' ? 'playing' : $stream['state'];
             $row['status_known'] = true;
@@ -1128,7 +1153,7 @@ class Musikzentrale extends IPSModule
             $snapshot[$id] = $row;
             unset($snapshot[$sender]);
         }
-        $fields = array_fill_keys(['target_id', 'target_name', 'allowed', 'state', 'title', 'album', 'artist',
+        $fields = array_fill_keys([...self::TIMELINE, 'target_id', 'target_name', 'allowed', 'state', 'title', 'album', 'artist',
             'station', 'radio_text', 'volume', 'volume_max', 'status_known', 'stale', 'group_id', 'group_size',
             'grouped', 'group_volume_sync', 'card_transport', 'transport_commands', 'playback_error', 'playback_source'], true);
         foreach ($targets as $id => $target) {
@@ -1777,6 +1802,37 @@ class Musikzentrale extends IPSModule
         $this->UpdateVisualizationValue(json_encode($reply, JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE));
     }
 
+    private function PlaybackQueue(array $input, array $targets, MusicPlayers $api): array
+    {
+        $id = $this->Player($targets, self::Text($input['target_id'] ?? null))['id'];
+        $snapshot = $this->Snapshot();
+        $id = ($snapshot[$id]['group_id'] ?? '') ?: $id;
+        $this->Player($targets, $id);
+        $id = $this->SonosAirPlaySessions($targets, $snapshot)[$id] ?? $id;
+        $target = $this->Player($targets, $id);
+        $status = $snapshot[$id] ?? [];
+        $offset = max(0, min(1000000, (int) ($input['offset'] ?? 0)));
+        $limit = 20;
+        if ($target['provider'] === 'bose') {
+            $queue = $this->BufferArray('QueueBose')[$id] ?? [];
+            $tracks = $queue['items'] ?? [];
+            if (!$tracks || !$this->BoseOwns($tracks[$queue['index']], $status)) $tracks = [];
+            $page = ['items' => array_slice($tracks, $offset, $limit), 'total' => count($tracks)];
+        } elseif ($target['provider'] === 'airplay') {
+            $reply = $this->AirPlayTarget($target, 'status', ['include_queue' => true, 'offset' => $offset]);
+            $page = ['items' => $reply['items'] ?? [], 'total' => $reply['queue_count'] ?? 0];
+        } else {
+            $page = $api->queuePage($target, $this->Server($target), $offset, $limit);
+        }
+        // Only display fields cross the visualization boundary, never stream URLs or tokens.
+        $items = [];
+        foreach (array_slice($page['items'], 0, $limit) as $track) {
+            $items[] = ['title' => (string) ($track['title'] ?? ''), 'artist' => (string) ($track['artist'] ?? ''),
+                'duration' => max(0, (int) ($track['duration'] ?? 0))];
+        }
+        return ['offset' => $offset, 'total' => max(0, (int) $page['total']), 'items' => $items];
+    }
+
     protected function MusicRequest(array $input): array
     {
         $sources = $this->Sources();
@@ -1787,6 +1843,8 @@ class Musikzentrale extends IPSModule
         switch ($action) {
             case 'state':
                 return $this->State($sources, $targets);
+            case 'queue':
+                return $this->PlaybackQueue($input, $targets, $api);
             case 'playback':
                 return ['outputs' => $this->Outputs($targets)];
             case 'cover':

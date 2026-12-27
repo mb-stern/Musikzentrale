@@ -397,7 +397,12 @@ class AirPlaySender:
         if action == 'ping':
             return {'ok':True}
         if action == 'status':
-            return await self.status(data['recipient'])
+            status = await self.status(data['recipient'])
+            if data.get('include_queue') and 'queue_index' in status:
+                start = max(0, int(data.get('offset', 0)))
+                status['items'] = [{key: track.get(key) for key in ('title', 'artist', 'duration')}
+                                   for track in self.tracks[start:start + 20]]
+            return status
         async with self.lock:
             if action == 'play':
                 recipient, tracks = data['recipient'], data['tracks']
@@ -473,6 +478,8 @@ class AirPlaySender:
         status = {'state':state, 'volume':volume, 'transport_commands':commands}
         if item.get('kind') == 'station':
             return status | {'station':item['title']}
+        status.update(queue_index=index, queue_count=len(self.tracks), duration=item.get('duration', 0),
+                      position=self.offset + (0 if self.paused else self.track_progress.seconds))
         return status | {key:item[key] for key in ('title','artist','album','cover_url') if key in item}
 
 
@@ -492,7 +499,9 @@ async def main(folder):
     async def request(req):
         if not hmac.compare_digest(req.headers.get('X-AirPlay-Key', ''), token):
             raise web.HTTPForbidden()
-        sender.last_request = time.monotonic()
+        # Polling unopened rooms must not keep an idle sender running forever.
+        if req.match_info['action'] != 'status':
+            sender.last_request = time.monotonic()
         try:
             result = await sender.dispatch(req.match_info['action'], await req.json())
         except (KeyError, ValueError, TypeError) as error:
