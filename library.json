@@ -1,0 +1,12 @@
+{
+  "id": "{DF9CE367-061A-412B-9BC0-8F31C1E667A8}",
+  "name": "Musikzentrale",
+  "author": "Stefan Künzli",
+  "url": "https://github.com/mb-stern/Musikzentrale",
+  "compatibility": {
+    "version": "7.1"
+  },
+  "version": "0.2.81",
+  "build": 83,
+  "date": 1798370051
+}
